@@ -210,9 +210,22 @@ const sameAddress = (a: string | null | undefined, b: string | null | undefined)
 const USED_TX_CACHE_NAME = "tipping_challenge_v1_used_tx";
 
 // A claim that passed this challenge but whose publication never landed (another challenge rejected it,
-// the author gave up) must not burn the transaction forever. After this long without the claiming
+// the author gave up) must not burn the transaction forever. Once the hold is over without the claiming
 // publication showing up in the community's database, another publication may claim the transaction.
-const RECLAIM_AFTER_SECONDS = 15 * 60;
+//
+// The hold must outlast the claiming publication's challenge exchange: until that exchange is closed the
+// publication can still land, and a transaction released earlier would back two replies. pkc-js keeps an
+// exchange open for community._challengeExchangeTtlMs. The margin covers the time between the last answer
+// pkc-js accepts and the comment reaching the database.
+const HOLD_MARGIN_SECONDS = 60;
+// Used when pkc-js does not report how long it keeps an exchange open.
+const HOLD_FALLBACK_SECONDS = 15 * 60;
+
+const getHoldSeconds = (community: LocalCommunity): number => {
+  const ttlMs = (community as { _challengeExchangeTtlMs?: unknown })._challengeExchangeTtlMs;
+  if (typeof ttlMs !== "number" || !Number.isFinite(ttlMs) || ttlMs <= 0) return HOLD_FALLBACK_SECONDS;
+  return Math.ceil(ttlMs / 1000) + HOLD_MARGIN_SECONDS;
+};
 
 interface UsedTxRecord {
   // signature.signature of the publication that claimed the transaction
@@ -241,6 +254,7 @@ const isUsedTxRecord = (value: unknown): value is UsedTxRecord =>
   typeof (value as UsedTxRecord).claimedAt === "number";
 
 // Binds every hash to the publication claiming it, or names the hash that another publication holds.
+// `heldUntil` is set when that publication has not landed: the time, in seconds, the hold on the hash ends.
 const claimTransactions = ({
   community,
   chainId,
@@ -253,7 +267,7 @@ const claimTransactions = ({
   hashes: string[];
   publicationSignature: string;
   nowSeconds: number;
-}): Promise<{ conflict: string } | undefined> =>
+}): Promise<{ conflict: string; heldUntil?: number } | undefined> =>
   withClaimLock(async () => {
     const storage = (await community._pkc._createStorageLRU({
       cacheName: USED_TX_CACHE_NAME,
@@ -265,15 +279,17 @@ const claimTransactions = ({
     // The chain ID is part of the key: a hash on one chain says nothing about the same hash on another.
     const communityId = community.publicKey ?? community.address;
     const keyOf = (hash: string): string => `${communityId}\n${chainId}\n${hash}`;
+    const holdSeconds = getHoldSeconds(community);
 
     for (const hash of hashes) {
       const record = await storage.getItem(keyOf(hash));
       if (!isUsedTxRecord(record) || record.signature === publicationSignature) continue;
 
-      const landed = community._dbHandler.queryCommentBySignatureEncoded(record.signature) !== undefined;
-      if (landed || nowSeconds - record.claimedAt < RECLAIM_AFTER_SECONDS) {
+      if (community._dbHandler.queryCommentBySignatureEncoded(record.signature) !== undefined) {
         return { conflict: hash };
       }
+      const heldUntil = record.claimedAt + holdSeconds;
+      if (nowSeconds < heldUntil) return { conflict: hash, heldUntil };
     }
 
     const record: UsedTxRecord = { signature: publicationSignature, claimedAt: nowSeconds };
@@ -646,6 +662,14 @@ const getChallenge = async ({
     publicationSignature: comment.signature.signature,
     nowSeconds
   });
+  if (claimResult?.heldUntil !== undefined) {
+    // Not a final answer, so it must not read like one: the author has paid, and the transaction is free
+    // again once the hold is over.
+    return reject(
+      `Transaction ${claimResult.conflict} is held for another publication that claimed it and has not landed yet. ` +
+        `Unless that one lands, the transaction is free again at ${new Date(claimResult.heldUntil * 1000).toISOString()}. Publish again after that.`
+    );
+  }
   if (claimResult) {
     return reject(
       `Transaction ${claimResult.conflict} has already been used for a tip in this community. A transaction can back one tip only.`
@@ -671,5 +695,5 @@ function ChallengeFileFactory({ challengeSettings }: { challengeSettings: Commun
   };
 }
 
-export { description, optionInputs, getChallenge, validateChallengeSettings, RECLAIM_AFTER_SECONDS };
+export { description, optionInputs, getChallenge, validateChallengeSettings, HOLD_FALLBACK_SECONDS, HOLD_MARGIN_SECONDS };
 export default ChallengeFileFactory;

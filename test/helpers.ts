@@ -251,13 +251,15 @@ export interface FakeCommunity {
   comments: Map<string, unknown>;
   landedSignatures: Set<string>;
   storage: Map<string, unknown>;
+  // What pkc-js reports as the lifetime of a challenge exchange. Left unset, the challenge uses its fallback.
+  exchangeTtlMs?: number;
   asCommunity(): GetChallengeArgsInput["community"];
 }
 
 export const makeCommunity = (publicKey = "12D3KooWCommunityOne", storage = new Map<string, unknown>()): FakeCommunity => {
   const comments = new Map<string, unknown>();
   const landedSignatures = new Set<string>();
-  const fake = {
+  const fake: FakeCommunity = {
     publicKey,
     address: "community.bso",
     comments,
@@ -267,6 +269,7 @@ export const makeCommunity = (publicKey = "12D3KooWCommunityOne", storage = new 
       ({
         publicKey,
         address: "community.bso",
+        ...(fake.exchangeTtlMs !== undefined ? { _challengeExchangeTtlMs: fake.exchangeTtlMs } : {}),
         _dbHandler: {
           queryComment: (cid: string) => comments.get(cid),
           queryCommentBySignatureEncoded: (signature: string) =>

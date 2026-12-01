@@ -598,6 +598,71 @@ describe("a transaction backs one tip only", () => {
     expect(second.why).toContain("already been used");
   });
 
+  // A reply that passes the tipping challenge and fails another one does not land, and the transaction
+  // stays held for it. The hold is read from pkc-js: the lifetime of a challenge exchange plus a minute.
+  it("holds a transaction for a reply that did not land, and tells a re-signed reply until when", async () => {
+    const created = await pkc.createCommunity({});
+    await created.edit({
+      settings: {
+        ...created.settings,
+        challenges: [
+          {
+            name: CHALLENGE_NAME,
+            options: {
+              "tipping/v1/tokens": JSON.stringify(tokens),
+              "tipping/v1/feeRecipient": feeRecipient,
+              rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
+            },
+            publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient"]
+          },
+          { name: "question", options: { question: "What is the password?", answer: "right" } }
+        ]
+      }
+    } as Parameters<Community["edit"]>[0]);
+    await startCommunity(created);
+
+    const recipient = await createAuthor();
+    const tipper = await createAuthor();
+    const replyWith = (parent: Comment, answers: Record<string, string>): Promise<Comment> =>
+      pkc.createComment({
+        communityAddress: created.address,
+        signer: tipper.signer,
+        author: { wallets: tipper.wallets },
+        parentCid: parent.cid,
+        postCid: parent.cid,
+        content: `reply ${Math.random()}`,
+        challengeRequest: { challengeAnswers: answers }
+      } as Parameters<PKCInstance["createComment"]>[0]);
+
+    const post = await pkc.createComment({
+      communityAddress: created.address,
+      signer: recipient.signer,
+      author: { wallets: recipient.wallets },
+      title: `post ${Math.random()}`,
+      content: "a post worth tipping",
+      challengeRequest: { challengeAnswers: { "1": "right" } }
+    } as Parameters<PKCInstance["createComment"]>[0]);
+    const posted = await publish(post);
+    expect(posted, posted.why).toMatchObject({ success: true });
+
+    const claim = JSON.stringify(await tipNative(tipper, recipient.account.address, 1000n, post.cid as string));
+    const claimedAt = Date.now();
+    const first = await publish(await replyWith(post, { "0": claim, "1": "wrong" }));
+    expect(first.success).toBe(false);
+    expect(first.why).not.toContain("held");
+
+    const second = await publish(await replyWith(post, { "0": claim, "1": "right" }));
+    expect(second.success).toBe(false);
+    expect(second.why).toContain("is held for another publication");
+    expect(second.why).not.toContain("already been used");
+
+    const exchangeTtlMs = (created as unknown as { _challengeExchangeTtlMs: number })._challengeExchangeTtlMs;
+    expect(exchangeTtlMs).toBeGreaterThan(0);
+    const freeAt = Date.parse((second.why.match(/free again at (\S+Z)/) as RegExpMatchArray)[1] as string);
+    expect(freeAt).toBeGreaterThanOrEqual(claimedAt - 1000 + exchangeTtlMs + 60_000);
+    expect(freeAt).toBeLessThanOrEqual(Date.now() + exchangeTtlMs + 60_000);
+  });
+
   it("still rejects it after the node restarts", async () => {
     const recipient = await createAuthor();
     const tipper = await createAuthor();

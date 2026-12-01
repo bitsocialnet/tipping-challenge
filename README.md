@@ -547,7 +547,11 @@ const reply = await pkc.createComment({
 });
 ```
 
-If the publication is rejected for an unrelated reason, publish **the same signed publication** again, with the same pre-answer. A transaction is held for the publication that first claimed it, and released for another publication only after 15 minutes without the first one landing.
+If the publication is rejected for an unrelated reason, publish **the same signed publication** again, with the same pre-answer. A transaction is held for the publication that first claimed it.
+
+A community rejects a publication whose `timestamp` is more than five minutes from its clock, so the same signed publication can be sent again for five minutes only. After that the client has to sign a new reply, and a new reply is another publication: while the hold lasts it is rejected with a message that says the transaction is held and gives the time it is free again. Wait until then and publish the new reply. The payment is not lost.
+
+The hold lasts as long as the first publication could still land: the time pkc-js keeps a challenge exchange open, 10 minutes today, plus one minute. A shorter hold would let one payment show on two replies. A transaction whose first publication did land is never released, and that rejection says the transaction has already been used.
 
 ### 5. Display verified tips only
 
