@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { getAddress } from "viem";
 import tippingChallenge, { optionInputs, validateChallengeSettings } from "../src/tipping-challenge.js";
-import { TIPPING_V1_FEE_RECIPIENT_OPTION, TIPPING_V1_TOKENS_OPTION, type TipToken } from "../src/contract.js";
+import {
+  TIPPING_V1_FEE_RECIPIENT_OPTION,
+  TIPPING_V1_MIN_CONFIRMATIONS_OPTION,
+  TIPPING_V1_TOKENS_OPTION,
+  type TipToken
+} from "../src/contract.js";
 import { buildSettings, makeLog } from "./helpers.js";
 
 // Placeholder contracts, not real tokens.
@@ -27,6 +32,7 @@ describe("factory", () => {
     expect(optionInputs.map((input) => input.option)).toEqual([
       TIPPING_V1_TOKENS_OPTION,
       TIPPING_V1_FEE_RECIPIENT_OPTION,
+      TIPPING_V1_MIN_CONFIRMATIONS_OPTION,
       "rpcUrls"
     ]);
     expect(optionInputs[0]?.required).toBe(true);
@@ -145,5 +151,23 @@ describe("pkc-js compatibility", () => {
   it("is a challenge file factory pkc-js accepts", async () => {
     const { validateChallengeFileFactory } = await import("@pkcprotocol/pkc-js/challenges");
     expect(() => validateChallengeFileFactory(tippingChallenge, { name: "@bitsocial/tipping-challenge", log: makeLog() })).not.toThrow();
+  });
+});
+
+describe("validateChallengeSettings, minimum confirmations", () => {
+  it("accepts a number per chain ID the tokens use", () => {
+    expect(validate({ tokens: [native], minConfirmations: { "1": 2 } })).not.toThrow();
+  });
+
+  it("rejects the option when it is not public: clients read it to know how long to wait", () => {
+    expect(validate({ tokens: [native], minConfirmations: { "1": 2 }, publicOptions: [TIPPING_V1_TOKENS_OPTION] })).toThrow(
+      /minConfirmations must be listed in publicOptions/
+    );
+  });
+
+  it("rejects a malformed option", () => {
+    expect(validate({ tokens: [native], minConfirmations: "2" })).toThrow(/must be a JSON object/);
+    expect(validate({ tokens: [native], minConfirmations: { "1": "2" } })).toThrow(/must be a positive integer/);
+    expect(validate({ tokens: [native], minConfirmations: { "8453": 2 } })).toThrow(/chain ID 8453, which no token uses/);
   });
 });

@@ -111,7 +111,10 @@ const startCommunity = async (target: Community): Promise<void> => {
 };
 
 // A started community that runs the tipping challenge, set up as "With pkc-js, without RPC" in the README.
-const createTippingCommunity = async (features?: Record<string, unknown>): Promise<Community> => {
+const createTippingCommunity = async (
+  features?: Record<string, unknown>,
+  minConfirmations?: Record<string, number>
+): Promise<Community> => {
   const created = await pkc.createCommunity({});
   await created.edit({
     ...(features ? { features } : {}),
@@ -123,9 +126,10 @@ const createTippingCommunity = async (features?: Record<string, unknown>): Promi
           options: {
             "tipping/v1/tokens": JSON.stringify(tokens),
             "tipping/v1/feeRecipient": feeRecipient,
+            ...(minConfirmations ? { "tipping/v1/minConfirmations": JSON.stringify(minConfirmations) } : {}),
             rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
           },
-          publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient"]
+          publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient", ...(minConfirmations ? ["tipping/v1/minConfirmations"] : [])]
         }
       ]
     }
@@ -541,6 +545,41 @@ describe("a community that hides authors", () => {
     const result = await publish(await createReply(tipper, post, claim, { target: hidden }));
     expect(result.success).toBe(false);
     expect(result.why).toContain("The author being tipped has no valid author.wallets entry");
+  });
+});
+
+describe("a community that requires confirmations", () => {
+  it("publishes the number, rejects a tip that has too few, and accepts the same signed reply once it has them", async () => {
+    const strict = await createTippingCommunity(undefined, { [String(E2E_CHAIN_ID)]: 3 });
+    const recipient = await createAuthor();
+    const tipper = await createAuthor();
+    const post = await createPost(recipient, strict);
+
+    // What a client reads to know how long to wait.
+    const challenge = (strict.challenges ?? [])[getChallengeIndex(strict)];
+    const required = JSON.parse(challenge?.publicOptions?.["tipping/v1/minConfirmations"] as string)[String(E2E_CHAIN_ID)];
+    expect(required).toBe(3);
+
+    // anvil mines a block per transaction: the fee now has 2 confirmations, the tip 1.
+    const claim = await tipNative(tipper, recipient.account.address, 1000n, post.cid as string);
+    const reply = await createReply(tipper, post, claim, { target: strict });
+    const early = await publish(reply);
+    expect(early.success).toBe(false);
+    expect(early.why).toContain("tip transaction has 1 of the 3 confirmations");
+
+    // What the README's client does: wait for that many confirmations, then publish the same publication.
+    await testClient.mine({ blocks: 2 });
+    await publicClient.waitForTransactionReceipt({ hash: claim.txHash, confirmations: required, timeout: 0 });
+    await publicClient.waitForTransactionReceipt({ hash: claim.feeTxHash, confirmations: required, timeout: 0 });
+    const again = await pkc.createComment({
+      raw: { pubsubMessageToPublish: reply.raw.pubsubMessageToPublish },
+      signer: tipper.signer,
+      communityAddress: strict.address,
+      challengeRequest: { challengeAnswers: { [String(getChallengeIndex(strict))]: JSON.stringify(claim) } }
+    } as Parameters<PKCInstance["createComment"]>[0]);
+    const late = await publish(again);
+    expect(late, late.why).toMatchObject({ success: true });
+    expect(await readTip(again.cid as string)).toMatchObject({ txHash: claim.txHash, amount: "1000" });
   });
 });
 

@@ -9,6 +9,7 @@ import {
   getWalletMessageToSign,
   hasParentBinding,
   PARENT_BINDING_SUFFIX_BYTES,
+  parseMinConfirmations,
   parseTipClaim,
   parseTipTokens,
   type TipToken
@@ -142,6 +143,42 @@ describe("parseTipTokens", () => {
         ])
       )
     ).toHaveLength(2);
+  });
+});
+
+describe("parseMinConfirmations", () => {
+  const tokens = parseTipTokens(JSON.stringify([{ chainId: 1, type: "native" }, { chainId: 137, type: "native" }]));
+
+  it("names no chain ID when the option is absent or empty", () => {
+    expect(parseMinConfirmations(undefined, tokens).size).toBe(0);
+    expect(parseMinConfirmations("", tokens).size).toBe(0);
+  });
+
+  it("reads a number of confirmations per chain ID", () => {
+    expect([...parseMinConfirmations('{"1":2,"137":64}', tokens)]).toEqual([
+      [1, 2],
+      [137, 64]
+    ]);
+    expect([...parseMinConfirmations('{"137":1}', tokens)]).toEqual([[137, 1]]);
+  });
+
+  it("rejects anything that is not a JSON object of chain ID to number", () => {
+    expect(() => parseMinConfirmations("not json", tokens)).toThrow(/not valid JSON/);
+    expect(() => parseMinConfirmations("2", tokens)).toThrow(/must be a JSON object/);
+    expect(() => parseMinConfirmations("[2]", tokens)).toThrow(/must be a JSON object/);
+    expect(() => parseMinConfirmations("{}", tokens)).toThrow(/names no chain ID/);
+  });
+
+  it("rejects a key that is not a chain ID, or one no token uses", () => {
+    expect(() => parseMinConfirmations('{"eth":2}', tokens)).toThrow(/not a chain ID/);
+    expect(() => parseMinConfirmations('{"01":2}', tokens)).toThrow(/not a chain ID/);
+    expect(() => parseMinConfirmations('{"8453":2}', tokens)).toThrow(/chain ID 8453, which no token uses/);
+  });
+
+  it("rejects a number of confirmations that is not a positive integer written as a number", () => {
+    for (const value of ['"2"', "0", "-1", "1.5", "null", "true", "1e400"]) {
+      expect(() => parseMinConfirmations(`{"1":${value}}`, tokens), value).toThrow(/must be a positive integer/);
+    }
   });
 });
 

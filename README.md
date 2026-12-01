@@ -25,6 +25,7 @@ A client has to recognise "this community accepts tips, in these tokens" from th
 |---|---|---|
 | `tipping/v1/tokens` | yes | JSON array of the accepted tokens. Its presence is what identifies the contract |
 | `tipping/v1/feeRecipient` | when any token has a fee | The address that receives the community fee |
+| `tipping/v1/minConfirmations` | no | JSON object of chain ID to the [confirmations](#confirmations) a claimed transaction needs. A chain ID left out needs 1 |
 
 This package is one implementation. Anything that publishes `tipping/v1/tokens` with the semantics below claims the contract.
 
@@ -119,10 +120,11 @@ For a reply that carries a claim, all of these must hold. Each is a separate rej
 8. The transaction is mined and succeeded.
 9. The transaction was sent by one of the tipper's wallets. See [Who sends the transaction](#who-sends-the-transaction).
 10. The transaction ends with the [parent binding](#the-parent-binding) for this reply's `parentCid`.
-11. The transaction moves an accepted token from one of the tipper's wallets to one of the recipient's wallets. See [Finding the tip](#finding-the-tip).
-12. The amount is at least the token's `minAmount`, if set.
-13. The fee, if the token has one and it does not round down to 0, was paid. See [The fee](#the-fee).
-14. Neither the tip transaction nor the fee transaction has backed another tip on that chain ID in this community.
+11. The transaction has the [confirmations](#confirmations) the community requires on `chainId`.
+12. The transaction moves an accepted token from one of the tipper's wallets to one of the recipient's wallets. See [Finding the tip](#finding-the-tip).
+13. The amount is at least the token's `minAmount`, if set.
+14. The fee, if the token has one and it does not round down to 0, was paid. See [The fee](#the-fee).
+15. Neither the tip transaction nor the fee transaction has backed another tip on that chain ID in this community.
 
 ### Which wallets count
 
@@ -141,6 +143,39 @@ The same token address, and even the same transaction hash, can exist on two cha
 - Before reading anything, it asks the RPC configured for the claim's `chainId` for its chain ID (`eth_chainId`).
 - If the answer differs, or the RPC cannot be asked, the tip is rejected with a message saying so. No transaction is read.
 - A confirmation is remembered for the life of the process. A failure is not, so it is checked again on the next tip.
+
+### Confirmations
+
+A block that was just mined can still be replaced by another one (a reorg), and a transaction in it can disappear with it. A tip verified from that block would stay in the comment update with no payment behind it. So a community can ask for more than one confirmation, per chain ID, in `tipping/v1/minConfirmations`:
+
+```json
+{ "1": 2, "137": 64 }
+```
+
+- The keys are chain IDs, written as strings because JSON keys are strings. Each must be a chain ID that some token in the list uses.
+- Each value is a JSON number, a positive integer.
+- **A transaction has 1 confirmation while its block is the latest one, and one more for each block after it**: `latest block number - the transaction's block number + 1`.
+- A chain ID the option does not name needs 1, which every mined transaction has. Without the option every chain ID needs 1.
+- The number applies to every transaction a claim names: the tip transaction and the fee transaction each need it.
+- The count is of the block the transaction is in now. The community node reads the latest block number, then reads the transaction again: one that a reorg has dropped, or moved to another block, since it was first read is rejected.
+
+A transaction with too few is rejected with a message that says how many it has and how many are needed. Nothing is marked as used, so the client waits and publishes the same signed publication again.
+
+**The default of 1 is the recommended setting.** A tip then shows as soon as its transaction is mined, which is what makes tipping feel instant. A reorg that removes a mined transaction is rare, and what it costs is a tip shown for a payment that did not happen, not lost money. Most communities leave the option out.
+
+A community that wants more certainty raises the number and accepts that the tipper waits. A tip already verified is not checked again later, so the number set today is what protects a tip for good. These values keep the wait to a few seconds on the rollups:
+
+| Chain | Chain ID | Block time | Default | Safer | Wait at the safer value |
+|---|---|---|---|---|---|
+| Ethereum | `1` | 12 s | `1` | `3` | about 36 s |
+| OP Mainnet | `10` | 2 s | `1` | `3` | about 6 s |
+| Base | `8453` | 200 ms | `1` | `25` | about 5 s |
+| Arbitrum One | `42161` | 250 ms | `1` | `20` | about 5 s |
+
+- **Ethereum.** A reorg normally replaces only the newest block or two, so 3 covers the usual case. Finality, after which a block cannot be replaced, normally comes within about 13 minutes, so 64 confirmations or more usually means the block is final.
+- **The rollups.** One sequencer orders the transactions, so a block is not normally replaced, and a count of blocks there buys time, not security. A few seconds covers a node that is briefly ahead of the others and a change of sequencer. The stronger guarantee is the batch reaching a finalized Ethereum block, normally 15 to 30 minutes later.
+- **A count of blocks is not a check of finality.** The node counts blocks and does not ask the chain for its `finalized` block. If finality stalls while blocks keep coming, a transaction reaches any count without being final. No number of confirmations is a guarantee.
+- **A count is a duration only at one block time.** Base went from 2-second to 200-millisecond blocks in November 2026, which made every count there ten times shorter. Check the chain's current block time when setting a number, and again after the chain upgrades.
 
 ### The parent binding
 
@@ -227,7 +262,7 @@ The fee is a second transfer, on the same chain ID, from any of the tipper's val
 
 So an ERC-20 or ERC-721 tip can carry its fee in the same transaction only when the client builds a batch itself and the tipper's wallet sends it. Otherwise the fee is a separate transaction. A native coin fee is always its own transaction.
 
-The fee transaction must pass the same checks as the tip transaction: mined, succeeded, [sent by one of the tipper's wallets](#who-sends-the-transaction), and ending with the [parent binding](#the-parent-binding).
+The fee transaction must pass the same checks as the tip transaction: mined, succeeded, [sent by one of the tipper's wallets](#who-sends-the-transaction), ending with the [parent binding](#the-parent-binding), and with the [confirmations](#confirmations) the community requires.
 
 When no fee is owed, a `feeTxHash` in the claim is ignored: the transaction is not read, not checked and not marked as used. A client that rounds a percentage fee up may pay a fee the community rounds down to 0, and that tip still verifies.
 
@@ -329,12 +364,25 @@ function getTippingConfig(community) {
     try {
       const tokens = JSON.parse(raw);
       if (!Array.isArray(tokens)) continue;
-      return { tokens, feeRecipient: challenge.publicOptions["tipping/v1/feeRecipient"] };
+      return {
+        tokens,
+        feeRecipient: challenge.publicOptions["tipping/v1/feeRecipient"],
+        minConfirmations: parseMinConfirmations(challenge.publicOptions["tipping/v1/minConfirmations"])
+      };
     } catch {
       // A list you cannot parse costs the tip button, never the community.
     }
   }
   return undefined;
+}
+
+// Chain ID to the confirmations a claimed transaction needs there. A chain ID that is missing needs 1.
+function parseMinConfirmations(raw) {
+  try {
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
 }
 ```
 
@@ -463,7 +511,20 @@ await walletClient.sendTransaction({
 
 ### 4. Wait, then publish
 
-Wait until the transaction, and the fee transaction if any, are mined. An unmined transaction is rejected with a message asking the author to publish again.
+Wait until the transaction, and the fee transaction if any, are mined and have the [confirmations](#confirmations) the community asks for on that chain ID. Publishing earlier is rejected with a message asking the author to publish again.
+
+```js
+// config is what getTippingConfig returned. Both transactions need the same number.
+const confirmations = config.minConfirmations[String(chainId)] ?? 1;
+// timeout: 0 waits without a limit. viem gives up after 3 minutes by default, which a community that asks
+// for many confirmations outlasts, and the payment has already been sent by then.
+await publicClient.waitForTransactionReceipt({ hash: txHash, confirmations, timeout: 0 });
+if (feeTxHash) await publicClient.waitForTransactionReceipt({ hash: feeTxHash, confirmations, timeout: 0 });
+```
+
+A client that would sooner set a limit keeps the hashes when the wait times out and lets the user resume it. The claim can be published at any later time.
+
+The community counts with its own RPC, which can be a block behind yours. If the reply is rejected for too few confirmations, wait a block and publish the same signed publication again.
 
 Then publish the reply with the claim as a pre-answer, keyed by the tipping challenge's index:
 
@@ -611,9 +672,10 @@ Add the challenge to the community's `settings.challenges`. Option values are st
       { chainId: 1, type: "erc20", address: "0xB50cea4c109dc223A10d44c14f521CaeD91DaB5A", minAmount: "1000000000000000000", fee: { percent: "2.5" } }
     ]),
     "tipping/v1/feeRecipient": "0x…",
+    "tipping/v1/minConfirmations": JSON.stringify({ "1": 2 }),
     rpcUrls: JSON.stringify({ "1": "https://your-eth-node.example" })
   },
-  publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient"]
+  publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient", "tipping/v1/minConfirmations"]
 }
 ```
 
@@ -621,6 +683,7 @@ Add the challenge to the community's `settings.challenges`. Option values are st
 |---|---|---|---|
 | `tipping/v1/tokens` | yes | must be | The token list |
 | `tipping/v1/feeRecipient` | when a token has a fee | must be, when set | Where fees are paid |
+| `tipping/v1/minConfirmations` | no | must be, when set | The [confirmations](#confirmations) a transaction needs, per chain ID |
 | `rpcUrls` | for chain IDs with no built-in RPC | must not be | JSON-RPC endpoints the node reads transactions from |
 
 `rpcUrls` is a JSON object keyed by chain ID. JSON keys are strings, so the chain ID is written as a string key. Each value is a comma-separated list of URLs, tried in the order listed: the next one is used only when a request to the one before it fails. A URL is `http:`, `https:`, `ws:` or `wss:`, and the schemes can be mixed in one list:
@@ -642,6 +705,7 @@ Settings are checked when they are saved. The edit is rejected when:
 - `tipping/v1/tokens` is not in `publicOptions`, or the list is malformed;
 - a token has a fee and `tipping/v1/feeRecipient` is missing, is not an address, or is not in `publicOptions`;
 - `tipping/v1/feeRecipient` is set but no token has a fee;
+- `tipping/v1/minConfirmations` is set and is not in `publicOptions`, is not a JSON object, names a chain ID no token uses, or has a value that is not a positive integer;
 - `rpcUrls` is in `publicOptions` (RPC URLs often embed an API key), is malformed, has an entry that is not an `http:`, `https:`, `ws:` or `wss:` URL, has a key that is not a chain ID or that no token uses, is a plain list while the tokens span several chain IDs, or is missing for a chain ID with no built-in RPC.
 
 ### Moderation
