@@ -133,17 +133,16 @@ const WEBSOCKET_RECONNECT = { attempts: Number.POSITIVE_INFINITY, delay: 10_000 
 export const transportForUrl = (url: string): Transport =>
   isWebSocketUrl(url) ? webSocket(url, { reconnect: WEBSOCKET_RECONNECT }) : http(url);
 
+// Several URLs are tried in the order listed, the next one only when a request to the one before it
+// fails. viem's ranking is left off: it pings every URL every few seconds for as long as the process
+// lives, which spends an owner's RPC quota whether or not anybody tips.
 const defaultTransportFactory: TransportFactory = ({ urls }) =>
-  urls.length === 0
-    ? http()
-    : urls.length === 1
-      ? transportForUrl(urls[0]!)
-      : fallback(urls.map(transportForUrl), { rank: true });
+  urls.length === 0 ? http() : urls.length === 1 ? transportForUrl(urls[0]!) : fallback(urls.map(transportForUrl));
 
 let transportFactory: TransportFactory = defaultTransportFactory;
 
-// Clients are cached per (chain ID, urls): fallback(..., { rank: true }) starts a background interval
-// that is never torn down, so building a client per request would leak a timer per publish.
+// Clients are cached per (chain ID, urls): a WebSocket transport holds a socket open, and a client keeps
+// the confirmation of its chain ID, so building one per request would leak sockets and repeat that check.
 const clientCache = new Map<string, PublicClient>();
 
 // Clients whose RPC has reported the chain ID they were built for. Only a confirmation is remembered: a
