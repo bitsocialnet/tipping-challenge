@@ -172,8 +172,9 @@ A community that wants more certainty raises the number and accepts that the tip
 | Base | `8453` | 200 ms | `1` | `25` | about 5 s |
 | Arbitrum One | `42161` | 250 ms | `1` | `20` | about 5 s |
 
-- **Ethereum.** A reorg normally replaces only the newest block or two, so 3 covers the usual case. To be certain, wait for finality, after which a block cannot be replaced: 64 confirmations or more, about 13 minutes.
-- **The rollups.** One sequencer orders the transactions, so a block is not normally replaced, and a count of blocks there buys time, not security. A few seconds covers a node that is briefly ahead of the others and a change of sequencer. To be certain, the batch has to reach a finalized Ethereum block, 15 to 30 minutes later.
+- **Ethereum.** A reorg normally replaces only the newest block or two, so 3 covers the usual case. Finality, after which a block cannot be replaced, normally comes within about 13 minutes, so 64 confirmations or more usually means the block is final.
+- **The rollups.** One sequencer orders the transactions, so a block is not normally replaced, and a count of blocks there buys time, not security. A few seconds covers a node that is briefly ahead of the others and a change of sequencer. The stronger guarantee is the batch reaching a finalized Ethereum block, normally 15 to 30 minutes later.
+- **A count of blocks is not a check of finality.** The node counts blocks and does not ask the chain for its `finalized` block. If finality stalls while blocks keep coming, a transaction reaches any count without being final. No number of confirmations is a guarantee.
 - **A count is a duration only at one block time.** Base went from 2-second to 200-millisecond blocks in November 2026, which made every count there ten times shorter. Check the chain's current block time when setting a number, and again after the chain upgrades.
 
 ### The parent binding
