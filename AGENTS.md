@@ -10,9 +10,10 @@ Reference source files:
 
 Workflow:
 
-- Before every commit, run `npm run typecheck` and `npm test` and make sure both pass.
+- Before every commit, run `npm run typecheck`, `npm test` and `npm run test:e2e` and make sure all three pass.
 - When asked to commit and push, push a branch and open a pull request against `master` so it can be reviewed. Never push straight to the default branch. Do not put Claude session links in commits, PRs or issues.
 - Keep the README's code snippets up to date with the code they restate: the wallet proof snippets with `src/wallet-proof.ts` and `getWalletMessageToSign`, the parent binding snippet with `getParentBindingSuffix`, the fee snippet with `getRequiredFee`. When one changes, change the other in the same commit.
 - Tests must not use the network or real funds. The fake chain in `test/helpers.ts` serves a real viem client.
+- `test/e2e/` runs the challenge inside a real pkc-js community (local kubo node) against a local anvil chain, both started by `test/e2e/global-setup.ts` from npm packages. Its client helpers are copies of the README's snippets, not imports from `src/`: when a snippet changes, change the copy. A change to anything the challenge calls on pkc-js (`_dbHandler`, `_createStorageLRU`) or to what a client sends or reads needs a test there, since the unit tests fake both.
 - Do not use real token addresses in tests or examples unless they are verified against the chain.
 - Publishing to npm happens only through `.github/workflows/release.yml` (release-it on conventional commits, then OIDC trusted publishing). Never run `npm publish` by hand or bump the version or `CHANGELOG.md` yourself. Commit messages must be conventional commits (`feat:`, `fix:`, `feat!:` ...); commitlint enforces this through husky. `ci.yml` must keep the name `CI`, since the release workflow keys off it.

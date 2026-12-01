@@ -22,6 +22,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "clean": "rm -rf dist",
     "prepare": "husky",
     "release": "HUSKY=0 release-it --config config/.release-it.json"
@@ -52,11 +53,15 @@
   "devDependencies": {
     "@commitlint/cli": "20.4.3",
     "@commitlint/config-conventional": "20.4.3",
+    "@foundry-rs/anvil": "1.7.1",
     "@pkcprotocol/pkc-js": "0.0.165",
     "@release-it/conventional-changelog": "10.0.5",
     "@types/node": "25.3.5",
+    "cborg": "4.5.8",
     "husky": "9.1.7",
+    "kubo": "0.43.1",
     "release-it": "19.2.4",
+    "solc": "0.8.39",
     "typescript": "5.9.3",
     "vitest": "4.1.12"
   },

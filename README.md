@@ -314,7 +314,7 @@ Proofs signed with the earlier draft string that does not name `walletAddress`, 
 - **Tipping is designed for a wallet inside the client.** The parent binding needs a suffix that a wallet's own send screen will not add, so a plain wallet app, an exchange withdrawal or a contract wallet cannot produce a verifiable tip. `tipping/v1` assumes the client holds the tipping wallet's key itself: the user funds that wallet from another one, and the client builds and sends every tip. Sending through a separate connected wallet, such as MetaMask, is out of scope for v1. No rule rejects such a transaction when the wallet sends the data unchanged, but that path is not designed for or tested. See [Future work](#future-work).
 - **No sponsored gas.** [The tipper sends every claimed transaction](#who-sends-the-transaction), so the tipper's wallet needs the chain's native coin for gas, even for an ERC-20 or ERC-721 tip. Relayers, paymasters and ERC-4337 bundlers cannot submit a tip.
 - **A tip payment is recognisable on chain.** The suffix marks the transaction as a tip, whether or not the community shows it. Anyone who holds a comment's CID can hash it and match the payment to that comment, even when the reply was rejected or the tip is hidden.
-- **Communities that hide authors.** The recipient's wallet proof is checked against the signing key stored with the parent comment. A community that replaces author identities (pseudonymity) may store a different key there, in which case tips are rejected. This combination has not been tested.
+- **Communities that hide authors.** Tipping does not work in a community that replaces author identities (`features.pseudonymityMode`). Such a community stores and serves each comment under an alias key and without `author.wallets`, so a comment there has no proven wallet: a client that follows [step 1](#1-find-out-whether-the-community-accepts-tips) offers no tip, and the challenge rejects a tip paid to the author's real wallet. The node does not refuse to save the challenge on such a community.
 - **Excluded authors.** An author excused from this challenge by an `exclude` rule skips verification. No verified result is written for their reply, so a tip they paid does not show. The check that [a comment cannot carry `tip`](#a-comment-cannot-carry-tip) is skipped for them too, which is why clients read the comment update only.
 
 ## For UI client developers
@@ -668,10 +668,13 @@ Every client of the node's RPC server can read that buffer, so no line carries p
 npm install
 npm run typecheck
 npm test
+npm run test:e2e
 npm run build
 ```
 
-Tests run against a fake chain served through a real viem client. They use no network and no funds.
+`npm test` runs the unit tests against a fake chain served through a real viem client.
+
+`npm run test:e2e` runs the challenge end to end: a real pkc-js community on a local [kubo](https://github.com/ipfs/kubo) node verifies tips paid on a local [anvil](https://getfoundry.sh/anvil/overview) chain, and the test plays the client with the snippets from this README. Both programs are installed by `npm install` and started and stopped by the test run. Neither suite uses the network or real funds.
 
 ## License
 
