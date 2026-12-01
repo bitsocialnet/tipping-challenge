@@ -16,4 +16,6 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # A real pkc-js community on a local kubo node, paid on a local anvil chain. Both come from npm.
+      - run: npm run test:e2e
       - run: npm run build

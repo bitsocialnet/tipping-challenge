@@ -668,10 +668,13 @@ Every client of the node's RPC server can read that buffer, so no line carries p
 npm install
 npm run typecheck
 npm test
+npm run test:e2e
 npm run build
 ```
 
-Tests run against a fake chain served through a real viem client. They use no network and no funds.
+`npm test` runs the unit tests against a fake chain served through a real viem client.
+
+`npm run test:e2e` runs the challenge end to end: a real pkc-js community on a local [kubo](https://github.com/ipfs/kubo) node verifies tips paid on a local [anvil](https://getfoundry.sh/anvil/overview) chain, and the test plays the client with the snippets from this README. Both programs are installed by `npm install` and started and stopped by the test run. Neither suite uses the network or real funds.
 
 ## License
 
