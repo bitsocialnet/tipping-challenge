@@ -104,7 +104,7 @@ The verified result is written to the comment update under `tip`. pkc-js keeps u
 
 So the challenge rejects any comment, post or reply, whose signed publication has a top-level `tip` field. This is checked first, with or without a claim, and before the settings or the chain are read. A claim sent along with it is not verified and its transaction is not marked as used.
 
-This does not replace the client rule in [Display verified tips only](#5-display-verified-tips-only). The challenge does not run for an author excused by an `exclude` rule, and it never saw comments published before it was configured.
+This does not replace the client rule in [Display verified tips only](#5-display-verified-tips-only): the challenge never saw comments published before it was configured.
 
 ### What a valid tip is
 
@@ -359,7 +359,6 @@ Proofs signed with the earlier draft string that does not name `walletAddress`, 
   - **An aliased recipient has no wallet.** The node keeps the real public key and name of an aliased author, but not their `author.wallets`, so rule 6 of [What a valid tip is](#what-a-valid-tip-is) always rejects. The tipper's side is not the problem: the challenge runs on the original request, before the alias is applied, so it sees the tipper's own `author.wallets`.
   - **The self-tip check would compare the wrong key.** The parent comment is signed by the alias key, so rule 4 would not catch an author tipping themselves.
   - **A fix would cost what the contract promises.** The community could publish a receiving address for each aliased comment, but a [wallet proof](#wallet-proofs) is signed against the author's real key, which readers never see. No client could check that the address came from the author, so the community could intercept a tip. The verified result also names the transaction, and the transaction shows both wallets, so one wallet used under several aliases ties those aliases together.
-- **Excluded authors.** An author excused from this challenge by an `exclude` rule skips verification. No verified result is written for their reply, so a tip they paid does not show. The check that [a comment cannot carry `tip`](#a-comment-cannot-carry-tip) is skipped for them too, which is why clients read the comment update only.
 
 ## For UI client developers
 
@@ -568,7 +567,7 @@ Do not display from the author's claim. In a community that does not run this ch
 
 The claim is not stored with the reply. The verified result sits at the top level of the comment update, so read it from there: `comment.raw.commentUpdate?.tip`. `raw.commentUpdate` is missing until the first update arrives, and a missing update means no verified tip. A comment loaded from a page carries `raw` too.
 
-**Do not read `comment.tip`.** pkc-js copies unknown fields of the signed comment onto the `Comment` instance as well, so when the comment update has no `tip`, `comment.tip` is whatever the author signed. The challenge [rejects a comment that carries `tip`](#a-comment-cannot-carry-tip), but it does not run for an author excused by an `exclude` rule, and it never saw comments published before it was configured. Only the comment update is written by the community.
+**Do not read `comment.tip`.** pkc-js copies unknown fields of the signed comment onto the `Comment` instance as well, so when the comment update has no `tip`, `comment.tip` is whatever the author signed. The challenge [rejects a comment that carries `tip`](#a-comment-cannot-carry-tip), but it never saw comments published before it was configured. Only the comment update is written by the community.
 
 Before displaying a tip, verify the wallets it names: `tip.from` must be the address of a valid `author.wallets` entry of the reply's author, and `tip.to` the address of a valid entry of the tipped comment's author. That check needs no network.
 
@@ -713,8 +712,11 @@ Every endpoint must report the chain ID it is listed under. The node checks this
 
 Chain IDs with a built-in public RPC: 1 (Ethereum), 10 (OP Mainnet), 56 (BNB Smart Chain), 100 (Gnosis), 137 (Polygon), 250 (Fantom), 324 (ZKsync Era), 8453 (Base), 42161 (Arbitrum One), 42220 (Celo), 43114 (Avalanche), 59144 (Linea), 81457 (Blast), 534352 (Scroll). Those endpoints are shared and rate-limited, so setting your own is recommended.
 
+**Do not set `exclude` on this challenge.** pkc-js does not run a challenge for an author that one of its `exclude` items matches. Here that would accept the author's reply with no verification and no `tip` in its comment update, after the payment was made. The challenge never prompts anyone, so there is nothing to excuse an author from.
+
 Settings are checked when they are saved. The edit is rejected when:
 
+- `exclude` is set on the challenge;
 - `tipping/v1/tokens` is not in `publicOptions`, or the list is malformed;
 - a token has a fee and `tipping/v1/feeRecipient` is missing, is not an address, or is not in `publicOptions`;
 - `tipping/v1/feeRecipient` is set but no token has a fee;

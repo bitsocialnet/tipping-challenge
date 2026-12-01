@@ -132,6 +132,15 @@ const validateChallengeSettings = ({
 }): void => {
   const publicOptions = challengeSettings.publicOptions ?? [];
 
+  // pkc-js does not run a challenge for an author matched by one of its exclude items. Here that means a
+  // reply whose tip was already paid is accepted with no verification and no tip in its comment update,
+  // and no retry can change it. This challenge never prompts anyone, so there is nothing to be excused from.
+  if (challengeSettings.exclude !== undefined) {
+    throw new Error(
+      "exclude cannot be set on the tipping challenge: an excluded author skips verification, so a tip they paid is never recorded. Remove exclude from this challenge"
+    );
+  }
+
   // A client that cannot read the token list cannot offer a tip the community will accept, so
   // publication is required rather than the owner's call.
   if (!publicOptions.includes(TIPPING_V1_TOKENS_OPTION)) {

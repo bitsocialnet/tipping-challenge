@@ -331,6 +331,22 @@ describe("the community record", () => {
     expect(JSON.stringify(community.challenges)).not.toContain(chainRpcUrl);
   });
 
+  // pkc-js does not run a challenge for an author its exclude matches, so that author's paid tip would be
+  // accepted unverified and never recorded.
+  it("refuses to save exclude on the challenge", async () => {
+    const current = community.settings?.challenges?.[0] as Record<string, unknown>;
+    const excluding = { ...current, exclude: [{ roles: ["moderator"] }] };
+    const error = await community
+      .edit({ settings: { ...community.settings, challenges: [excluding] } } as Parameters<Community["edit"]>[0])
+      .then(
+        () => undefined,
+        (e: unknown) => e as { details?: unknown }
+      );
+    // pkc-js wraps the challenge's own message in the details of its error.
+    expect(JSON.stringify(error?.details)).toContain("exclude cannot be set on the tipping challenge");
+    expect(community.settings?.challenges?.[0]?.exclude).toBeUndefined();
+  });
+
   it("refuses to save a token list that breaks the contract", async () => {
     const current = community.settings?.challenges?.[0] as { options: Record<string, string> };
     const broken = { ...current, options: { ...current.options, "tipping/v1/tokens": JSON.stringify([{ chainId: "1", type: "native" }]) } };

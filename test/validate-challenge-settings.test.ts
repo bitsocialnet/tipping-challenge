@@ -53,6 +53,18 @@ describe("validateChallengeSettings", () => {
     expect(validate({ tokens: [native, usdcWithFee], feeRecipient: FEE_RECIPIENT })).not.toThrow();
   });
 
+  // pkc-js skips a challenge for an author matched by an exclude item, so their paid tip is never recorded.
+  it("refuses exclude, whatever it matches", () => {
+    const withExclude = (exclude: unknown) => () =>
+      validateChallengeSettings({
+        challengeSettings: { ...buildSettings({ tokens: [native] }), exclude } as Parameters<typeof validateChallengeSettings>[0]["challengeSettings"],
+        log: makeLog()
+      });
+    expect(withExclude([{ roles: ["moderator"] }])).toThrow(/exclude cannot be set on the tipping challenge/);
+    expect(withExclude([{ publicationType: { vote: true } }])).toThrow(/exclude cannot be set/);
+    expect(withExclude([])).toThrow(/exclude cannot be set/);
+  });
+
   it("requires the token list to be published", () => {
     expect(validate({ tokens: [native], publicOptions: [] })).toThrow(/tipping\/v1\/tokens must be listed in publicOptions/);
   });
