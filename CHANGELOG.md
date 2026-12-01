@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.2](https://github.com/bitsocialnet/tipping-challenge/compare/v0.3.1...v0.3.2) (2026-12-01)
+
+### Features
+
+* let a community require confirmations per chain ID ([9070ef3](https://github.com/bitsocialnet/tipping-challenge/commit/9070ef3dece848396aeb7d8c4d64be0659929a51))
+
+### Bug Fixes
+
+* count confirmations of the block the transaction is in now ([0ba1813](https://github.com/bitsocialnet/tipping-challenge/commit/0ba181369841146a31852b48847f05c4d5665dc9))
+
 ## [0.3.1](https://github.com/bitsocialnet/tipping-challenge/compare/v0.3.0...v0.3.1) (2026-12-01)
 
 ### Bug Fixes
