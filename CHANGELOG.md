@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1](https://github.com/bitsocialnet/tipping-challenge/compare/v0.3.0...v0.3.1) (2026-12-01)
+
+### Bug Fixes
+
+* stop pinging every RPC URL in the background ([42d7d58](https://github.com/bitsocialnet/tipping-challenge/commit/42d7d581f146fc46b5cd85077d05003b985acc9b))
+
 ## [0.3.0](https://github.com/bitsocialnet/tipping-challenge/compare/v0.2.2...v0.3.0) (2026-11-28)
 
 ### ⚠ BREAKING CHANGES

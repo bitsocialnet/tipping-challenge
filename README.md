@@ -681,7 +681,7 @@ Add the challenge to the community's `settings.challenges`. Option values are st
 | `tipping/v1/minConfirmations` | no | must be, when set | The [confirmations](#confirmations) a transaction needs, per chain ID |
 | `rpcUrls` | for chain IDs with no built-in RPC | must not be | JSON-RPC endpoints the node reads transactions from |
 
-`rpcUrls` is a JSON object keyed by chain ID. JSON keys are strings, so the chain ID is written as a string key. Each value is a comma-separated list of URLs. A URL is `http:`, `https:`, `ws:` or `wss:`, and the schemes can be mixed in one list:
+`rpcUrls` is a JSON object keyed by chain ID. JSON keys are strings, so the chain ID is written as a string key. Each value is a comma-separated list of URLs, tried in the order listed: the next one is used only when a request to the one before it fails. A URL is `http:`, `https:`, `ws:` or `wss:`, and the schemes can be mixed in one list:
 
 ```json
 { "1": "https://a.example,wss://b.example", "8453": "https://c.example" }
