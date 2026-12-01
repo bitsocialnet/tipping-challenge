@@ -216,7 +216,7 @@ export interface MinedTransaction {
   hash: string;
   succeeded: boolean;
   // The block the transaction was mined in.
-  blockNumber: bigint;
+  blockHash: Hex;
   // The account that sent the transaction and signed its input.
   from: Address;
   to: Address | null;
@@ -292,7 +292,7 @@ export const readTransaction = async ({
   return {
     hash,
     succeeded: receipt.status === "success",
-    blockNumber: receipt.blockNumber,
+    blockHash: receipt.blockHash,
     from: getAddress(receipt.from),
     to: receipt.to ? getAddress(receipt.to) : null,
     value: transaction.value,
@@ -301,9 +301,32 @@ export const readTransaction = async ({
   };
 };
 
-// How many confirmations the transaction mined in block `blockNumber` has: 1 while its block is the
-// latest, one more for each block after it. Asked afresh each time: viem would otherwise answer from a
-// block number it read up to a few seconds ago. `client` must come from getConfirmedChainClient.
-// Can be 0 or less when the RPC's latest block is behind the one the receipt came from.
-export const countConfirmations = async ({ client, blockNumber }: { client: PublicClient; blockNumber: bigint }): Promise<bigint> =>
-  (await client.getBlockNumber({ cacheTime: 0 })) - blockNumber + 1n;
+// How many confirmations the transaction `hash` has: 1 while its block is the latest, one more for each
+// block after it. Returns undefined when the transaction is no longer in the block `blockHash` it was read
+// from, which is what a reorg does to it. `client` must come from getConfirmedChainClient.
+//
+// The latest block is read first and the receipt again after it, so a transaction that was dropped or
+// moved between the first read and the count is not given the confirmations of the block it used to be in.
+// The latest block is asked for afresh: viem would otherwise answer from a number it read seconds ago.
+// The result can be 0 or less when the RPC's latest block is behind the one the receipt names.
+export const countConfirmations = async ({
+  client,
+  hash,
+  blockHash
+}: {
+  client: PublicClient;
+  hash: string;
+  blockHash: string;
+}): Promise<bigint | undefined> => {
+  const latest = await client.getBlockNumber({ cacheTime: 0 });
+
+  let receipt: Awaited<ReturnType<PublicClient["getTransactionReceipt"]>>;
+  try {
+    receipt = await client.getTransactionReceipt({ hash: hash as Hex });
+  } catch (e) {
+    if (e instanceof TransactionReceiptNotFoundError) return undefined;
+    throw e;
+  }
+  if (receipt.blockHash.toLowerCase() !== blockHash.toLowerCase()) return undefined;
+  return latest - receipt.blockNumber + 1n;
+};

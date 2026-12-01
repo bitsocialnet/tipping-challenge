@@ -157,6 +157,7 @@ A block that was just mined can still be replaced by another one (a reorg), and 
 - **A transaction has 1 confirmation while its block is the latest one, and one more for each block after it**: `latest block number - the transaction's block number + 1`.
 - A chain ID the option does not name needs 1, which every mined transaction has. Without the option every chain ID needs 1.
 - The number applies to every transaction a claim names: the tip transaction and the fee transaction each need it.
+- The count is of the block the transaction is in now. The community node reads the latest block number, then reads the transaction again: one that a reorg has dropped, or moved to another block, since it was first read is rejected.
 
 A transaction with too few is rejected with a message that says how many it has and how many are needed. Nothing is marked as used, so the client waits and publishes the same signed publication again.
 

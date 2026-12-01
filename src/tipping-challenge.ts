@@ -528,11 +528,16 @@ const getChallenge = async ({
     }
     // A mined transaction has one confirmation already, so the latest block is read only when more are asked for.
     if (minConfirmations > 1) {
-      let confirmations: bigint;
+      let confirmations: bigint | undefined;
       try {
-        confirmations = await countConfirmations({ client, blockNumber: tx.blockNumber });
+        confirmations = await countConfirmations({ client, hash, blockHash: tx.blockHash });
       } catch (e) {
-        return { error: `Could not read the latest block from the chain: ${describeRpcError(e)}`, rpcFailure: true };
+        return { error: `Could not count the ${label} transaction's confirmations on the chain: ${describeRpcError(e)}`, rpcFailure: true };
+      }
+      if (confirmations === undefined) {
+        return {
+          error: `The ${label} transaction is no longer in the block it was mined in: the chain reorganised. Wait for it to be mined again, then publish again.`
+        };
       }
       if (confirmations < BigInt(minConfirmations)) {
         return {

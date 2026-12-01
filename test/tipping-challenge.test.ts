@@ -548,6 +548,27 @@ describe("minimum confirmations", () => {
     expect(chain.requests).not.toContain("eth_blockNumber");
   });
 
+  it("rejects a transaction that a reorg moved to another block while it was being checked", async () => {
+    const hash = usdcTip();
+    chain.mine(5);
+    chain.onBlockNumber = () => chain.moveToAnotherBlock(hash);
+    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } });
+    expectFailure(await run(request, settingsWith({ "1": 2 })), /tip transaction is no longer in the block it was mined in/);
+
+    // Read afresh, it is in its new block, with the confirmations of that block.
+    chain.onBlockNumber = undefined;
+    expect(await run(request, settingsWith({ "1": 2 }))).toMatchObject({ success: true });
+  });
+
+  it("rejects a transaction that a reorg dropped while it was being checked, and does not use it up", async () => {
+    const hash = usdcTip();
+    chain.mine(5);
+    chain.onBlockNumber = () => chain.drop(hash);
+    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } });
+    expectFailure(await run(request, settingsWith({ "1": 2 })), /tip transaction is no longer in the block it was mined in/);
+    expect(community.storage.size).toBe(0);
+  });
+
   it("counts 0 confirmations when the RPC's latest block is behind the transaction's", async () => {
     const hash = usdcTip();
     chain.mine(-5);
