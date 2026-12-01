@@ -160,25 +160,20 @@ A block that was just mined can still be replaced by another one (a reorg), and 
 
 A transaction with too few is rejected with a message that says how many it has and how many are needed. Nothing is marked as used, so the client waits and publishes the same signed publication again.
 
-How many to ask for depends on the chain, and the contract does not fix it. More confirmations make a reorg less likely, never impossible, and a tip already verified is not checked again later.
+**The default of 1 is the recommended setting.** A tip then shows as soon as its transaction is mined, which is what makes tipping feel instant. A reorg that removes a mined transaction is rare, and what it costs is a tip shown for a payment that did not happen, not lost money. Most communities leave the option out.
 
-Suggested values for a tip, where a wait of a few seconds is fine and a wait of minutes is not:
+A community that wants more certainty raises the number and accepts that the tipper waits. A tip already verified is not checked again later, so the number set today is what protects a tip for good. These values keep the wait to a few seconds on the rollups:
 
-| Chain | Chain ID | Block time | Suggested | Wait |
-|---|---|---|---|---|
-| Ethereum | `1` | 12 s | `3` | about 36 s |
-| OP Mainnet | `10` | 2 s | `3` | about 6 s |
-| Base | `8453` | 200 ms | `25` | about 5 s |
-| Arbitrum One | `42161` | 250 ms | `20` | about 5 s |
+| Chain | Chain ID | Block time | Default | Safer | Wait at the safer value |
+|---|---|---|---|---|---|
+| Ethereum | `1` | 12 s | `1` | `3` | about 36 s |
+| OP Mainnet | `10` | 2 s | `1` | `3` | about 6 s |
+| Base | `8453` | 200 ms | `1` | `25` | about 5 s |
+| Arbitrum One | `42161` | 250 ms | `1` | `20` | about 5 s |
 
-```json
-{ "1": 3, "10": 3, "8453": 25, "42161": 20 }
-```
-
-- **Ethereum.** A reorg normally replaces only the newest block or two, so 3 covers the usual case. Finality, after which a block cannot be replaced, takes about 13 minutes (64 blocks or more), which is too long to hold a reply for.
-- **The rollups.** One sequencer orders the transactions, so a block is not normally replaced, and a count of blocks there buys time, not security. A few seconds covers a node that is briefly ahead of the others and a change of sequencer. The stronger guarantee is the batch reaching a finalized Ethereum block, 15 to 30 minutes later, which is also too long for a tip.
+- **Ethereum.** A reorg normally replaces only the newest block or two, so 3 covers the usual case. To be certain, wait for finality, after which a block cannot be replaced: 64 confirmations or more, about 13 minutes.
+- **The rollups.** One sequencer orders the transactions, so a block is not normally replaced, and a count of blocks there buys time, not security. A few seconds covers a node that is briefly ahead of the others and a change of sequencer. To be certain, the batch has to reach a finalized Ethereum block, 15 to 30 minutes later.
 - **A count is a duration only at one block time.** Base went from 2-second to 200-millisecond blocks in November 2026, which made every count there ten times shorter. Check the chain's current block time when setting a number, and again after the chain upgrades.
-- A community that accepts large tips, or shows them as proof of payment, can ask for more.
 
 ### The parent binding
 
