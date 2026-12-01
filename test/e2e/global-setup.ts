@@ -20,7 +20,18 @@ declare module "vitest" {
   }
 }
 
+const READY_TIMEOUT_MS = 60_000;
+
 const anvilPath = fileURLToPath(new URL("../../node_modules/.bin/anvil", import.meta.url));
+
+// The kubo binary is downloaded by `npm install`. It is not downloaded here: a test run uses no network.
+const getKuboBinary = (): string => {
+  try {
+    return kuboPath({ autoDownload: false });
+  } catch (e) {
+    throw new Error(`The kubo binary is not installed. Run \`npm rebuild kubo\` to download it. (${(e as Error).message})`);
+  }
+};
 
 const getFreePort = (): Promise<number> =>
   new Promise((resolve, reject) => {
@@ -33,14 +44,22 @@ const getFreePort = (): Promise<number> =>
     });
   });
 
-const waitFor = async (what: string, isReady: () => Promise<boolean>, child: ChildProcess, output: () => string): Promise<void> => {
-  const deadline = Date.now() + 60_000;
+// `isReady` gets the time left, so a probe that hangs cannot outlast the deadline.
+const waitFor = async (
+  what: string,
+  isReady: (signal: AbortSignal) => Promise<boolean>,
+  child: ChildProcess,
+  output: () => string
+): Promise<void> => {
+  const deadline = Date.now() + READY_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`${what} exited with code ${child.exitCode}:\n${output()}`);
-    if (await isReady().catch(() => false)) return;
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`${what} exited (code ${child.exitCode}, signal ${child.signalCode}):\n${output()}`);
+    }
+    if (await isReady(AbortSignal.timeout(Math.max(1, deadline - Date.now()))).catch(() => false)) return;
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  throw new Error(`${what} was not ready after 60 seconds:\n${output()}`);
+  throw new Error(`${what} was not ready after ${READY_TIMEOUT_MS / 1000} seconds:\n${output()}`);
 };
 
 const collectOutput = (child: ChildProcess): (() => string) => {
@@ -52,57 +71,65 @@ const collectOutput = (child: ChildProcess): (() => string) => {
 
 const stop = (child: ChildProcess): Promise<void> =>
   new Promise((resolve) => {
-    if (child.exitCode !== null) return resolve();
+    // A child killed by a signal has a signalCode and no exitCode, and its exit event will not come again.
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
     child.once("exit", () => resolve());
     child.kill("SIGTERM");
     setTimeout(() => child.kill("SIGKILL"), 5000).unref();
   });
 
 export default async function setup(project: TestProject): Promise<() => Promise<void>> {
+  const kuboBinary = getKuboBinary();
   const kuboRepo = await mkdtemp(join(tmpdir(), "tipping-e2e-kubo-"));
-  const kuboEnv = { ...process.env, IPFS_PATH: kuboRepo };
-  const kuboPort = await getFreePort();
-  const ipfs = (args: string[]): void => void execFileSync(kuboPath(), args, { env: kuboEnv, stdio: "pipe" });
+  const children: ChildProcess[] = [];
 
-  ipfs(["init", "--profile=test"]);
-  ipfs(["config", "Addresses.API", `/ip4/127.0.0.1/tcp/${kuboPort}`]);
-  ipfs(["config", "--json", "Addresses.Gateway", "[]"]);
-
-  const kubo = spawn(kuboPath(), ["daemon", "--enable-pubsub-experiment", "--enable-namesys-pubsub"], { env: kuboEnv });
-  const kuboOutput = collectOutput(kubo);
-  const kuboRpcUrl = `http://127.0.0.1:${kuboPort}/api/v0`;
-
-  const chainPort = await getFreePort();
-  const anvil = spawn(anvilPath, ["--port", String(chainPort), "--chain-id", String(E2E_CHAIN_ID), "--silent"]);
-  const anvilOutput = collectOutput(anvil);
-  const chainRpcUrl = `http://127.0.0.1:${chainPort}`;
-
+  // Releases whatever has been acquired so far, so a failure half way through setup leaves nothing behind.
   const teardown = async (): Promise<void> => {
-    await Promise.all([stop(kubo), stop(anvil)]);
+    await Promise.all(children.map(stop));
     await rm(kuboRepo, { recursive: true, force: true });
   };
 
   try {
-    await waitFor("kubo", async () => (await fetch(`${kuboRpcUrl}/id`, { method: "POST" })).ok, kubo, kuboOutput);
+    const kuboEnv = { ...process.env, IPFS_PATH: kuboRepo };
+    const kuboPort = await getFreePort();
+    const ipfs = (args: string[]): void => void execFileSync(kuboBinary, args, { env: kuboEnv, stdio: "pipe" });
+
+    ipfs(["init", "--profile=test"]);
+    ipfs(["config", "Addresses.API", `/ip4/127.0.0.1/tcp/${kuboPort}`]);
+    ipfs(["config", "--json", "Addresses.Gateway", "[]"]);
+
+    const kubo = spawn(kuboBinary, ["daemon", "--enable-pubsub-experiment", "--enable-namesys-pubsub"], { env: kuboEnv });
+    children.push(kubo);
+    const kuboOutput = collectOutput(kubo);
+    const kuboRpcUrl = `http://127.0.0.1:${kuboPort}/api/v0`;
+
+    const chainPort = await getFreePort();
+    const anvil = spawn(anvilPath, ["--port", String(chainPort), "--chain-id", String(E2E_CHAIN_ID), "--silent"]);
+    children.push(anvil);
+    const anvilOutput = collectOutput(anvil);
+    const chainRpcUrl = `http://127.0.0.1:${chainPort}`;
+
+    await waitFor("kubo", async (signal) => (await fetch(`${kuboRpcUrl}/id`, { method: "POST", signal })).ok, kubo, kuboOutput);
     await waitFor(
       "anvil",
-      async () =>
+      async (signal) =>
         (
           await fetch(chainRpcUrl, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] })
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_chainId", params: [] }),
+            signal
           })
         ).ok,
       anvil,
       anvilOutput
     );
+
+    project.provide("kuboRpcUrl", kuboRpcUrl);
+    project.provide("chainRpcUrl", chainRpcUrl);
+    return teardown;
   } catch (e) {
     await teardown();
     throw e;
   }
-
-  project.provide("kuboRpcUrl", kuboRpcUrl);
-  project.provide("chainRpcUrl", chainRpcUrl);
-  return teardown;
 }
