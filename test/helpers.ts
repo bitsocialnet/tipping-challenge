@@ -7,6 +7,7 @@ import {
   getParentBindingSuffix,
   getWalletMessageToSign,
   TIPPING_V1_FEE_RECIPIENT_OPTION,
+  TIPPING_V1_MIN_CONFIRMATIONS_OPTION,
   TIPPING_V1_TOKENS_OPTION,
   type TipToken
 } from "../src/contract.js";
@@ -64,6 +65,11 @@ export class FakeChain {
   private nextBlock = 100;
   private blockOf = new Map<string, number>();
 
+  // Mines `blocks` empty blocks, so every transaction added so far gains that many confirmations.
+  mine(blocks: number): void {
+    this.nextBlock += blocks;
+  }
+
   add(hash: string, tx: FakeTx): string {
     this.txs.set(hash.toLowerCase(), tx);
     this.blockOf.set(hash.toLowerCase(), this.nextBlock++);
@@ -81,6 +87,9 @@ export class FakeChain {
     }
     if (this.failWith) throw this.failWith;
     const args = (params ?? []) as unknown[];
+
+    // The latest block is the one the last transaction, or the last mine(), produced.
+    if (method === "eth_blockNumber") return numberToHex(this.nextBlock - 1);
 
     if (method === "eth_getTransactionReceipt") {
       const hash = (args[0] as string).toLowerCase();
@@ -325,6 +334,7 @@ export const buildSettings = (params: {
   tokens?: TipToken[] | string;
   feeRecipient?: string;
   rpcUrls?: string;
+  minConfirmations?: Record<string, unknown> | string;
   publicOptions?: string[];
 }): CommunityChallengeSetting => {
   const options: Record<string, string> = {};
@@ -333,14 +343,18 @@ export const buildSettings = (params: {
   }
   if (params.feeRecipient !== undefined) options[TIPPING_V1_FEE_RECIPIENT_OPTION] = params.feeRecipient;
   if (params.rpcUrls !== undefined) options["rpcUrls"] = params.rpcUrls;
+  if (params.minConfirmations !== undefined) {
+    options[TIPPING_V1_MIN_CONFIRMATIONS_OPTION] =
+      typeof params.minConfirmations === "string" ? params.minConfirmations : JSON.stringify(params.minConfirmations);
+  }
 
   return {
     name: "@bitsocial/tipping-challenge",
     options,
-    publicOptions:
-      params.publicOptions ??
-      (params.feeRecipient !== undefined
-        ? [TIPPING_V1_TOKENS_OPTION, TIPPING_V1_FEE_RECIPIENT_OPTION]
-        : [TIPPING_V1_TOKENS_OPTION])
+    publicOptions: params.publicOptions ?? [
+      TIPPING_V1_TOKENS_OPTION,
+      ...(params.feeRecipient !== undefined ? [TIPPING_V1_FEE_RECIPIENT_OPTION] : []),
+      ...(params.minConfirmations !== undefined ? [TIPPING_V1_MIN_CONFIRMATIONS_OPTION] : [])
+    ]
   } as CommunityChallengeSetting;
 };

@@ -215,6 +215,8 @@ export interface TokenTransfer {
 export interface MinedTransaction {
   hash: string;
   succeeded: boolean;
+  // The block the transaction was mined in.
+  blockNumber: bigint;
   // The account that sent the transaction and signed its input.
   from: Address;
   to: Address | null;
@@ -290,6 +292,7 @@ export const readTransaction = async ({
   return {
     hash,
     succeeded: receipt.status === "success",
+    blockNumber: receipt.blockNumber,
     from: getAddress(receipt.from),
     to: receipt.to ? getAddress(receipt.to) : null,
     value: transaction.value,
@@ -297,3 +300,10 @@ export const readTransaction = async ({
     transfers: decodeTransfers(receipt.logs)
   };
 };
+
+// How many confirmations the transaction mined in block `blockNumber` has: 1 while its block is the
+// latest, one more for each block after it. Asked afresh each time: viem would otherwise answer from a
+// block number it read up to a few seconds ago. `client` must come from getConfirmedChainClient.
+// Can be 0 or less when the RPC's latest block is behind the one the receipt came from.
+export const countConfirmations = async ({ client, blockNumber }: { client: PublicClient; blockNumber: bigint }): Promise<bigint> =>
+  (await client.getBlockNumber({ cacheTime: 0 })) - blockNumber + 1n;

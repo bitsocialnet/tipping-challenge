@@ -9,14 +9,17 @@ import type {
   LocalCommunity
 } from "./types.js";
 import {
+  DEFAULT_MIN_CONFIRMATIONS,
   getKeyAddressFromPublicKey,
   getRequiredFee,
   hasParentBinding,
   isConfigAddress,
+  parseMinConfirmations,
   parseTipClaimAnswer,
   parseTipTokens,
   TIPPING_V1_CONTRACT,
   TIPPING_V1_FEE_RECIPIENT_OPTION,
+  TIPPING_V1_MIN_CONFIRMATIONS_OPTION,
   TIPPING_V1_TOKENS_OPTION,
   tokensHaveFee,
   type TipClaim,
@@ -25,6 +28,7 @@ import {
 } from "./contract.js";
 import {
   ChainIdMismatchError,
+  countConfirmations,
   getChainFromId,
   getConfirmedChainClient,
   getRpcUrlsForChain,
@@ -62,6 +66,14 @@ const optionInputs: NonNullable<ChallengeFileInput["optionInputs"]> = [
     placeholder: "0x..."
   },
   {
+    option: TIPPING_V1_MIN_CONFIRMATIONS_OPTION,
+    label: "Minimum confirmations",
+    default: "",
+    description:
+      'JSON object mapping a chain ID to the number of confirmations a tip transaction and its fee transaction need on that chain, e.g. {"1":2,"137":64}. A transaction has 1 confirmation once it is in a block. A chain ID left out needs 1. Must be listed in publicOptions when set, so clients know how long to wait before publishing.',
+    placeholder: '{"1":2}'
+  },
+  {
     // Not namespaced: the tipping/v1 namespace covers what a publishing client has to read, and no client
     // reads this. Only the community node talks to these endpoints.
     option: "rpcUrls",
@@ -76,6 +88,8 @@ const optionInputs: NonNullable<ChallengeFileInput["optionInputs"]> = [
 interface ParsedSettings {
   tokens: TipToken[];
   feeRecipient: Address | undefined;
+  // only the chain IDs the option names
+  minConfirmations: Map<number, number>;
   rpcUrls: string | undefined;
 }
 
@@ -102,9 +116,10 @@ const parseSettings = (challengeSettings: CommunityChallengeSetting | undefined)
   const options = challengeSettings?.options ?? {};
   const tokens = parseTipTokens(options[TIPPING_V1_TOKENS_OPTION]);
   const feeRecipient = parseFeeRecipient(options[TIPPING_V1_FEE_RECIPIENT_OPTION], tokens);
+  const minConfirmations = parseMinConfirmations(options[TIPPING_V1_MIN_CONFIRMATIONS_OPTION], tokens);
   const rpcUrls = options["rpcUrls"];
   parseRpcUrls(rpcUrls);
-  return { tokens, feeRecipient, rpcUrls };
+  return { tokens, feeRecipient, minConfirmations, rpcUrls };
 };
 
 // Sync and no network, per pkc-js docs/protocol/challenge-authoring.md: it runs on every community start.
@@ -133,7 +148,14 @@ const validateChallengeSettings = ({
     );
   }
 
-  const { tokens, feeRecipient, rpcUrls } = parseSettings(challengeSettings);
+  const { tokens, feeRecipient, minConfirmations, rpcUrls } = parseSettings(challengeSettings);
+
+  // A client that cannot read the number publishes as soon as the transaction is mined and is rejected.
+  if (minConfirmations.size > 0 && !publicOptions.includes(TIPPING_V1_MIN_CONFIRMATIONS_OPTION)) {
+    throw new Error(
+      `${TIPPING_V1_MIN_CONFIRMATIONS_OPTION} must be listed in publicOptions: clients read it to know how long to wait before publishing a tip`
+    );
+  }
 
   if (tokensHaveFee(tokens) && !publicOptions.includes(TIPPING_V1_FEE_RECIPIENT_OPTION)) {
     throw new Error(
@@ -473,6 +495,7 @@ const getChallenge = async ({
   }
 
   const parentCid = comment.parentCid;
+  const minConfirmations = settings.minConfirmations.get(claim.chainId) ?? DEFAULT_MIN_CONFIRMATIONS;
 
   // Reads a transaction and applies the checks every claimed transaction must pass, tip or fee.
   const readClaimedTransaction = async (
@@ -502,6 +525,20 @@ const getChallenge = async ({
       return {
         error: `The ${label} transaction does not end with the parent binding for the comment being tipped. It was made for another comment, or was not made as a tip.`
       };
+    }
+    // A mined transaction has one confirmation already, so the latest block is read only when more are asked for.
+    if (minConfirmations > 1) {
+      let confirmations: bigint;
+      try {
+        confirmations = await countConfirmations({ client, blockNumber: tx.blockNumber });
+      } catch (e) {
+        return { error: `Could not read the latest block from the chain: ${describeRpcError(e)}`, rpcFailure: true };
+      }
+      if (confirmations < BigInt(minConfirmations)) {
+        return {
+          error: `The ${label} transaction has ${confirmations > 0n ? confirmations : 0n} of the ${minConfirmations} confirmations this community requires on chain ID ${claim.chainId}. Wait, then publish again.`
+        };
+      }
     }
     return { tx };
   };

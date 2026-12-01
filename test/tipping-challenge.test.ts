@@ -478,6 +478,84 @@ describe("the transaction", () => {
   });
 });
 
+describe("minimum confirmations", () => {
+  const settingsWith = (minConfirmations: Record<string, number>, feeRecipient?: string, tokens: TipToken[] = allTokens) =>
+    buildSettings({ tokens, minConfirmations, ...(feeRecipient ? { feeRecipient } : {}) });
+
+  it("needs only a mined transaction, and does not read the latest block, when the option is absent", async () => {
+    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip() } });
+    expect(await run(request)).toMatchObject({ success: true });
+    expect(chain.requests).not.toContain("eth_blockNumber");
+  });
+
+  it("does not read the latest block when the chain ID asks for 1", async () => {
+    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip() } });
+    expect(await run(request, settingsWith({ "1": 1 }))).toMatchObject({ success: true });
+    expect(chain.requests).not.toContain("eth_blockNumber");
+  });
+
+  it("rejects a transaction with too few confirmations, and says how many it has", async () => {
+    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip() } });
+    expectFailure(await run(request, settingsWith({ "1": 3 })), /tip transaction has 1 of the 3 confirmations .* chain ID 1\. Wait, then publish again/);
+    chain.mine(1);
+    expectFailure(await run(request, settingsWith({ "1": 3 })), /tip transaction has 2 of the 3 confirmations/);
+  });
+
+  it("accepts the same publication once the transaction has exactly the number asked for", async () => {
+    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip() } });
+    const settings = settingsWith({ "1": 3 });
+    expectFailure(await run(request, settings), /1 of the 3 confirmations/);
+    chain.mine(2);
+    expect(await run(request, settings)).toMatchObject({ success: true });
+  });
+
+  it("does not use up a transaction that has too few confirmations", async () => {
+    const hash = usdcTip();
+    const settings = settingsWith({ "1": 2 });
+    expectFailure(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), settings), /1 of the 2 confirmations/);
+    chain.mine(1);
+    // Another publication, not held off by the first one's rejected claim.
+    expect(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), settings)).toMatchObject({ success: true });
+  });
+
+  it("asks the fee transaction for the same number", async () => {
+    const tokens: TipToken[] = [{ ...usdc, fee: { percent: "2.5" } }];
+    const settings = settingsWith({ "1": 2 }, FEE_RECIPIENT, tokens);
+    const tipHash = usdcTip(1_000_000n);
+    // Mined one block after the tip: the tip has 2 confirmations, the fee 1.
+    const feeHash = chain.add(newTxHash(), { from, to: USDC, logs: [erc20Transfer(USDC, from, FEE_RECIPIENT, 25_000n)] });
+    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash, feeTxHash: feeHash } });
+
+    expectFailure(await run(request, settings), /fee transaction has 1 of the 2 confirmations/);
+    chain.mine(1);
+    expect(await run(request, settings)).toMatchObject({ success: true });
+  });
+
+  it("applies each chain ID's own number", async () => {
+    const tokens: TipToken[] = [native, { chainId: 8453, type: "native" }];
+    const settings = settingsWith({ "8453": 5 }, undefined, tokens);
+    const onMainnet = chain.add(newTxHash(), { from, to, value: 10n });
+    const onBase = chain.add(newTxHash(), { from, to, value: 10n });
+
+    expect(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: onMainnet } }), settings)).toMatchObject({ success: true });
+    expectFailure(await run(await makeRequest(tipper, { tip: { chainId: 8453, txHash: onBase } }), settings), /1 of the 5 confirmations .* chain ID 8453/);
+  });
+
+  it("reports the other problems of a transaction before its confirmations", async () => {
+    const hash = chain.add(newTxHash(), { from, to: USDC, input: withBinding(OTHER_PARENT_CID), logs: [erc20Transfer(USDC, from, to, 1n)] });
+    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } });
+    expectFailure(await run(request, settingsWith({ "1": 9 })), /parent binding/);
+    expect(chain.requests).not.toContain("eth_blockNumber");
+  });
+
+  it("counts 0 confirmations when the RPC's latest block is behind the transaction's", async () => {
+    const hash = usdcTip();
+    chain.mine(-5);
+    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } });
+    expectFailure(await run(request, settingsWith({ "1": 2 })), /has 0 of the 2 confirmations/);
+  });
+});
+
 describe("the parent binding", () => {
   // transfer(address,uint256) to the recipient: what an ERC-20 tip's calldata looks like before the suffix.
   const transferCall = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, 5n] });

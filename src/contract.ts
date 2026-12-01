@@ -10,6 +10,11 @@ export const TIPPING_V1_CONTRACT = "tipping/v1";
 
 export const TIPPING_V1_TOKENS_OPTION = "tipping/v1/tokens";
 export const TIPPING_V1_FEE_RECIPIENT_OPTION = "tipping/v1/feeRecipient";
+export const TIPPING_V1_MIN_CONFIRMATIONS_OPTION = "tipping/v1/minConfirmations";
+
+// A transaction has one confirmation as soon as it is in a block, so this is what a chain ID gets when the
+// community names no number for it.
+export const DEFAULT_MIN_CONFIRMATIONS = 1;
 
 export const WALLET_DOMAIN_SEPARATOR = "bitsocial-author-wallet";
 export const WALLET_SIGNATURE_TYPE = "eip191";
@@ -297,6 +302,48 @@ export const parseTipTokens = (raw: string | undefined): TipToken[] => {
 
     return token;
   });
+};
+
+const CHAIN_ID_KEY_REGEXP = /^[1-9]\d*$/;
+
+// Parses and fully validates the tipping/v1/minConfirmations option: a JSON object mapping a chain ID
+// (as a string key, since JSON keys are strings) to the number of confirmations a claimed transaction
+// needs on that chain. Returns only the chain IDs the option names. Throws an Error written for a
+// community owner. An absent or empty option names none.
+export const parseMinConfirmations = (raw: string | undefined, tokens: readonly TipToken[]): Map<number, number> => {
+  const option = TIPPING_V1_MIN_CONFIRMATIONS_OPTION;
+  const byChainId = new Map<number, number>();
+  if (raw === undefined || raw === "") return byChainId;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e) {
+    throw new Error(`${option} is not valid JSON: ${(e as Error).message}`);
+  }
+  if (!isPlainObject(parsed)) {
+    throw new Error(`${option} must be a JSON object mapping a chain ID to a number of confirmations, e.g. {"1":2}`);
+  }
+  if (Object.keys(parsed).length === 0) {
+    throw new Error(`${option} names no chain ID. Leave the option out to require ${DEFAULT_MIN_CONFIRMATIONS} confirmation`);
+  }
+
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!CHAIN_ID_KEY_REGEXP.test(key) || !Number.isSafeInteger(Number(key))) {
+      throw new Error(`${option} has the key "${key}", which is not a chain ID. Keys are chain IDs such as "1"`);
+    }
+    const chainId = Number(key);
+    if (!tokens.some((token) => token.chainId === chainId)) {
+      throw new Error(`${option} names chain ID ${chainId}, which no token uses`);
+    }
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+      throw new Error(
+        `${option}["${key}"] must be a positive integer, written as a number, not a string, got ${JSON.stringify(value)}`
+      );
+    }
+    byChainId.set(chainId, value);
+  }
+  return byChainId;
 };
 
 export const tokensHaveFee = (tokens: readonly TipToken[]): boolean => tokens.some((token) => token.fee !== undefined);
