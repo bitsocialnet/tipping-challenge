@@ -515,9 +515,13 @@ Wait until the transaction, and the fee transaction if any, are mined and have t
 ```js
 // config is what getTippingConfig returned. Both transactions need the same number.
 const confirmations = config.minConfirmations[String(chainId)] ?? 1;
-await publicClient.waitForTransactionReceipt({ hash: txHash, confirmations });
-if (feeTxHash) await publicClient.waitForTransactionReceipt({ hash: feeTxHash, confirmations });
+// timeout: 0 waits without a limit. viem gives up after 3 minutes by default, which a community that asks
+// for many confirmations outlasts, and the payment has already been sent by then.
+await publicClient.waitForTransactionReceipt({ hash: txHash, confirmations, timeout: 0 });
+if (feeTxHash) await publicClient.waitForTransactionReceipt({ hash: feeTxHash, confirmations, timeout: 0 });
 ```
+
+A client that would sooner set a limit keeps the hashes when the wait times out and lets the user resume it. The claim can be published at any later time.
 
 The community counts with its own RPC, which can be a block behind yours. If the reply is rejected for too few confirmations, wait a block and publish the same signed publication again.
 

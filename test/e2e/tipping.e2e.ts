@@ -569,7 +569,8 @@ describe("a community that requires confirmations", () => {
 
     // What the README's client does: wait for that many confirmations, then publish the same publication.
     await testClient.mine({ blocks: 2 });
-    await publicClient.waitForTransactionReceipt({ hash: claim.txHash, confirmations: required });
+    await publicClient.waitForTransactionReceipt({ hash: claim.txHash, confirmations: required, timeout: 0 });
+    await publicClient.waitForTransactionReceipt({ hash: claim.feeTxHash, confirmations: required, timeout: 0 });
     const again = await pkc.createComment({
       raw: { pubsubMessageToPublish: reply.raw.pubsubMessageToPublish },
       signer: tipper.signer,
