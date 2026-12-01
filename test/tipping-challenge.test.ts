@@ -814,6 +814,48 @@ describe("community fee", () => {
     });
   });
 
+  // The community's owner is tipped on their own comment: the fee recipient is also a proven wallet of the
+  // author being tipped, so the tip and the fee are two transfers between the same pair of addresses.
+  describe("when the fee recipient is the author being tipped", () => {
+    const ownerSettings = buildSettings({ tokens: [{ ...usdc, fee: { percent: "2.5" } }], feeRecipient: to });
+    const batch = (amounts: bigint[]): string =>
+      chain.add(newTxHash(), { from, to: from, logs: amounts.map((amount) => erc20Transfer(USDC, from, to, amount)) });
+
+    it("records the tip and the fee of a batch that puts the tip first", async () => {
+      const hash = batch([1_000_000n, 25_000n]);
+      const result = await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), ownerSettings);
+      expect(result).toMatchObject({
+        success: true,
+        commentUpdate: { tip: { amount: "1000000", fee: { txHash: hash, to, amount: "25000" } } }
+      });
+    });
+
+    // The order is the rule: the first transfer is the tip. Nothing in the transaction says which one the
+    // client meant, so a batch built the other way round is read as a small tip with a large fee.
+    it("reads a batch that puts the fee first as a tip of the fee's amount", async () => {
+      const hash = batch([25_000n, 1_000_000n]);
+      const result = await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), ownerSettings);
+      expect(result).toMatchObject({
+        success: true,
+        commentUpdate: { tip: { amount: "25000", fee: { txHash: hash, to, amount: "1000000" } } }
+      });
+    });
+
+    it("rejects a batch that puts the fee first when the fee is below the token's minimum", async () => {
+      const settings = buildSettings({
+        tokens: [{ ...usdc, minAmount: "100000", fee: { percent: "2.5" } }],
+        feeRecipient: to
+      });
+      const hash = batch([25_000n, 1_000_000n]);
+      expectFailure(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), settings), /below this community's minimum/);
+    });
+
+    it("does not count one transfer as both the tip and the fee", async () => {
+      const hash = batch([1_000_000n]);
+      expectFailure(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), ownerSettings), /owes the community a fee of 25000/);
+    });
+  });
+
   it("rejects a tip that paid no fee", async () => {
     const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip(1_000_000n) } });
     expectFailure(await run(request, percentSettings), /owes the community a fee of 25000.*No such transfer is in the tip transaction/);
