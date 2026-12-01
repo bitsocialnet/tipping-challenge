@@ -6,11 +6,13 @@
 // The client side below is written from the README alone: the helpers are its snippets, not imports from
 // src/. If a snippet and the challenge disagree, a test here fails.
 
+import { createPrivateKey, sign as signWithKey } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import PKC from "@pkcprotocol/pkc-js";
+import { encode as encodeCbor } from "cborg";
 import {
   concatHex,
   createPublicClient,
@@ -108,6 +110,30 @@ const startCommunity = async (target: Community): Promise<void> => {
   await waitUntil("the community publishes its record", () => typeof target.updatedAt === "number");
 };
 
+// A started community that runs the tipping challenge, set up as "With pkc-js, without RPC" in the README.
+const createTippingCommunity = async (features?: Record<string, unknown>): Promise<Community> => {
+  const created = await pkc.createCommunity({});
+  await created.edit({
+    ...(features ? { features } : {}),
+    settings: {
+      ...created.settings,
+      challenges: [
+        {
+          name: CHALLENGE_NAME,
+          options: {
+            "tipping/v1/tokens": JSON.stringify(tokens),
+            "tipping/v1/feeRecipient": feeRecipient,
+            rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
+          },
+          publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient"]
+        }
+      ]
+    }
+  } as Parameters<Community["edit"]>[0]);
+  await startCommunity(created);
+  return created;
+};
+
 const waitUntil = async (what: string, condition: () => boolean | Promise<boolean>, timeoutMs = 90_000): Promise<void> => {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -143,12 +169,12 @@ const publish = (comment: Comment): Promise<PublishResult> =>
 
 // "Find out whether the community accepts tips" and "Wait, then publish": the claim goes under the index of
 // the challenge whose publicOptions carry the token list.
-const getChallengeIndex = (): number =>
-  (community.challenges ?? []).findIndex((challenge) => challenge.publicOptions?.["tipping/v1/tokens"]);
+const getChallengeIndex = (target: Community = community): number =>
+  (target.challenges ?? []).findIndex((challenge) => challenge.publicOptions?.["tipping/v1/tokens"]);
 
-const createPost = async (author: Author): Promise<Comment> => {
+const createPost = async (author: Author, target: Community = community): Promise<Comment> => {
   const post = await pkc.createComment({
-    communityAddress: community.address,
+    communityAddress: target.address,
     signer: author.signer,
     author: { wallets: author.wallets },
     title: `post ${Math.random()}`,
@@ -159,15 +185,20 @@ const createPost = async (author: Author): Promise<Comment> => {
   return post;
 };
 
-const createReply = (author: Author, parent: Comment, claim?: { chainId: number; txHash: Hex; feeTxHash?: Hex }): Promise<Comment> =>
+const createReply = (
+  author: Author,
+  parent: Comment,
+  claim?: { chainId: number; txHash: Hex; feeTxHash?: Hex },
+  { target = community }: { target?: Community } = {}
+): Promise<Comment> =>
   pkc.createComment({
-    communityAddress: community.address,
+    communityAddress: target.address,
     signer: author.signer,
     author: { wallets: author.wallets },
     parentCid: parent.cid,
     postCid: parent.postCid ?? parent.cid,
     content: `reply ${Math.random()}`,
-    ...(claim ? { challengeRequest: { challengeAnswers: { [String(getChallengeIndex())]: JSON.stringify(claim) } } } : {})
+    ...(claim ? { challengeRequest: { challengeAnswers: { [String(getChallengeIndex(target))]: JSON.stringify(claim) } } } : {})
   } as Parameters<PKCInstance["createComment"]>[0]);
 
 // "Display verified tips only": the tip is read from the comment update, never from the comment.
@@ -180,6 +211,49 @@ const readTip = async (cid: string): Promise<Record<string, unknown> | undefined
   } finally {
     await loaded.stop();
   }
+};
+
+// What an attacker does and pkc-js's own createComment refuses to: adds a top-level field to an already
+// signed comment and signs it again with the field among the signed properties, so the community's
+// signature check passes. pkc-js signs the CBOR of the signed properties with the author's ed25519 key.
+const addSignedField = (comment: Comment, author: Author, field: Record<string, unknown>): void => {
+  const signed = comment.raw.pubsubMessageToPublish as unknown as Record<string, unknown> & {
+    signature: { signedPropertyNames: string[]; publicKey: string; type: string };
+  };
+  const forged: Record<string, unknown> = { ...signed, ...field };
+  const signedPropertyNames = [...signed.signature.signedPropertyNames, ...Object.keys(field)];
+  const toSign = Object.fromEntries(signedPropertyNames.filter((name) => forged[name] !== undefined).map((name) => [name, forged[name]]));
+
+  // An ed25519 private key in PKCS#8 is this fixed prefix followed by the 32 bytes of the key.
+  const key = createPrivateKey({
+    key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(author.signer.privateKey, "base64")]),
+    format: "der",
+    type: "pkcs8"
+  });
+  forged["signature"] = {
+    ...signed.signature,
+    signature: signWithKey(null, encodeCbor(toSign), key).toString("base64"),
+    signedPropertyNames: Object.keys(toSign)
+  };
+
+  const internals = comment as unknown as {
+    raw: { pubsubMessageToPublish: unknown };
+    _validateSignatureHook: () => Promise<void>;
+  };
+  internals.raw.pubsubMessageToPublish = forged;
+  // The publisher's own check before sending. The community's check is the one under test.
+  internals._validateSignatureHook = async () => {};
+};
+
+// A reply that is fully signed, so a field can be added to it before it is published.
+const createSignedReply = async (...args: Parameters<typeof createReply>): Promise<Comment> => {
+  const reply = await createReply(...args);
+  const internals = reply as unknown as { _initCommunity(): Promise<void>; _signPublicationWithCommunityFields(): Promise<void> };
+  if (!reply.raw.pubsubMessageToPublish) {
+    await internals._initCommunity();
+    await internals._signPublicationWithCommunityFields();
+  }
+  return reply;
 };
 
 const mined = async (hash: Hex): Promise<Hex> => {
@@ -237,24 +311,7 @@ beforeAll(async () => {
   // "With pkc-js, without RPC" in the README.
   (PKC as unknown as { challenges: Record<string, unknown> }).challenges[CHALLENGE_NAME] = tippingChallenge;
   pkc = await createPkc();
-  community = await pkc.createCommunity({});
-  await community.edit({
-    settings: {
-      ...community.settings,
-      challenges: [
-        {
-          name: CHALLENGE_NAME,
-          options: {
-            "tipping/v1/tokens": JSON.stringify(tokens),
-            "tipping/v1/feeRecipient": feeRecipient,
-            rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
-          },
-          publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient"]
-        }
-      ]
-    }
-  } as Parameters<Community["edit"]>[0]);
-  await startCommunity(community);
+  community = await createTippingCommunity();
 });
 
 afterAll(async () => {
@@ -436,6 +493,54 @@ describe("a tip that does not verify", () => {
 
     expect(result.success).toBe(false);
     expect(result.why).toContain("not sent by one of your proven wallets");
+  });
+});
+
+describe("a comment that carries its own tip field", () => {
+  const forged = { contract: "tipping/v1", chainId: E2E_CHAIN_ID, txHash: `0x${"ab".repeat(32)}`, type: "native", amount: "1" };
+
+  it("is rejected, with or without a claim", async () => {
+    const recipient = await createAuthor();
+    const tipper = await createAuthor();
+    const post = await createPost(recipient);
+
+    const withoutClaim = await createSignedReply(tipper, post);
+    addSignedField(withoutClaim, tipper, { tip: forged });
+    const first = await publish(withoutClaim);
+    expect(first.success).toBe(false);
+    expect(first.why).toContain("cannot carry its own tip field");
+
+    const claim = await tipNative(tipper, recipient.account.address, 1000n, post.cid as string);
+    const withClaim = await createSignedReply(tipper, post, claim);
+    addSignedField(withClaim, tipper, { tip: forged });
+    const second = await publish(withClaim);
+    expect(second.success).toBe(false);
+    expect(second.why).toContain("cannot carry its own tip field");
+
+    // The rejected claim did not use up the payment.
+    const third = await publish(await createReply(tipper, post, claim));
+    expect(third, third.why).toMatchObject({ success: true });
+  });
+});
+
+describe("a community that hides authors", () => {
+  // The community replaces each author's identity with an alias: the comment it stores and serves has the
+  // alias's key and no author.wallets. So there is no proven wallet to tip, for a client or for the challenge.
+  it("offers no wallet to tip, and rejects a tip paid to the author's real wallet", async () => {
+    const hidden = await createTippingCommunity({ pseudonymityMode: "per-author" });
+    const recipient = await createAuthor();
+    const tipper = await createAuthor();
+    const post = await createPost(recipient, hidden);
+
+    // What a client sees: no wallets, so by the README it offers no tip.
+    expect((post.author as { wallets?: unknown }).wallets).toBeUndefined();
+    expect(post.signature?.publicKey).not.toBe(recipient.signer.publicKey);
+
+    // A tipper who pays the real wallet anyway gets no tip shown.
+    const claim = await tipNative(tipper, recipient.account.address, 1000n, post.cid as string);
+    const result = await publish(await createReply(tipper, post, claim, { target: hidden }));
+    expect(result.success).toBe(false);
+    expect(result.why).toContain("The author being tipped has no valid author.wallets entry");
   });
 });
 
