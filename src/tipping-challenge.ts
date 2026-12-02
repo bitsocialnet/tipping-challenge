@@ -376,7 +376,7 @@ const getChallenge = async ({
   challengeAnswer,
   community,
   log
-}: GetChallengeArgsInput): Promise<ChallengeResultInput> => {
+}: GetChallengeArgsInput & { challengeSettings: CommunityChallengeSetting }): Promise<ChallengeResultInput> => {
   // Every rejection is logged, so an owner can ask the node's getLogs why one publication was rejected.
   // pkc-js tags `log` with the community's publicKey, the publication's signature and the challengeIndex.
   // The buffer is readable by every client of the node's RPC server, so a line never carries publication
@@ -657,12 +657,18 @@ const getChallenge = async ({
   return { success: true, commentUpdate: { tip: verified } };
 };
 
-function ChallengeFileFactory(_args: { challengeSettings: CommunityChallengeSetting; log: ChallengeLog }): ChallengeFileInput {
+function ChallengeFileFactory({ challengeSettings }: { challengeSettings: CommunityChallengeSetting; log: ChallengeLog }): ChallengeFileInput {
   // Deliberately cheap and non-throwing: the factory runs on load as well as on edit, so throwing here
   // would fail community startup rather than the offending edit. Its log is unused: getChallenge and
   // validateChallengeSettings log through the one pkc-js passes into each call, which carries that call's
   // tags. Nothing here keeps a logger.
-  return { getChallenge, optionInputs, type, description, validateChallengeSettings };
+  return {
+    getChallenge: (args) => getChallenge({ ...args, challengeSettings }),
+    optionInputs,
+    type,
+    description,
+    validateChallengeSettings: (args) => validateChallengeSettings({ ...args, challengeSettings })
+  };
 }
 
 export { description, optionInputs, getChallenge, validateChallengeSettings, RECLAIM_AFTER_SECONDS };
