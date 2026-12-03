@@ -643,9 +643,10 @@ describe("a transaction backs one tip only", () => {
     expect(second.why).toContain("already been used");
   });
 
-  // A reply that passes the tipping challenge and fails another one does not land, and the transaction
-  // stays held for it. The hold is read from pkc-js: the lifetime of a challenge exchange plus a minute.
-  it("holds a transaction for a reply that did not land, and tells a re-signed reply until when", async () => {
+  // A reply that passes the tipping challenge and is still answering another one can still land, so the
+  // transaction is held for it. Once its exchange has ended without it landing, the transaction is free at
+  // once: the author has paid, and can only publish again as a newly signed reply.
+  it("holds a transaction while the reply that claimed it can still land, and frees it when that reply fails", async () => {
     const created = await pkc.createCommunity({});
     await created.edit({
       settings: {
@@ -691,21 +692,27 @@ describe("a transaction backs one tip only", () => {
     expect(posted, posted.why).toMatchObject({ success: true });
 
     const claim = JSON.stringify(await tipNative(tipper, recipient.account.address, 1000n, post.cid as string));
-    const claimedAt = Date.now();
-    const first = await publish(await replyWith(post, { "0": claim, "1": "wrong" }));
-    expect(first.success).toBe(false);
-    expect(first.why).not.toContain("held");
+
+    // The first reply passes the tipping challenge and is asked the question. Its exchange stays open.
+    const first = await replyWith(post, { "0": claim });
+    const asked = new Promise<void>((resolve) => first.once("challenge", () => resolve()));
+    const firstResult = publish(first);
+    await asked;
 
     const second = await publish(await replyWith(post, { "0": claim, "1": "right" }));
     expect(second.success).toBe(false);
     expect(second.why).toContain("is held for another publication");
+    expect(second.why).toContain("free again as soon as that exchange ends");
     expect(second.why).not.toContain("already been used");
 
-    const exchangeTtlMs = (created as unknown as { _challengeExchangeTtlMs: number })._challengeExchangeTtlMs;
-    expect(exchangeTtlMs).toBeGreaterThan(0);
-    const freeAt = Date.parse((second.why.match(/free again at (\S+Z)/) as RegExpMatchArray)[1] as string);
-    expect(freeAt).toBeGreaterThanOrEqual(claimedAt - 1000 + exchangeTtlMs + 60_000);
-    expect(freeAt).toBeLessThanOrEqual(Date.now() + exchangeTtlMs + 60_000);
+    // The first reply fails the question, so it does not land and its exchange ends.
+    await first.publishChallengeAnswers({ challengeAnswers: { "1": "wrong" } });
+    expect((await firstResult).success).toBe(false);
+
+    const third = await replyWith(post, { "0": claim, "1": "right" });
+    const thirdResult = await publish(third);
+    expect(thirdResult, thirdResult.why).toMatchObject({ success: true });
+    expect(await readTip(third.cid as string)).toMatchObject({ amount: "1000" });
   });
 
   it("still rejects it after the node restarts", async () => {

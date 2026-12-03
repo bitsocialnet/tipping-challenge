@@ -231,21 +231,22 @@ const sameAddress = (a: string | null | undefined, b: string | null | undefined)
 const USED_TX_CACHE_NAME = "tipping_challenge_v1_used_tx";
 
 // A claim that passed this challenge but whose publication never landed (another challenge rejected it,
-// the author gave up) must not burn the transaction forever. Once the hold is over without the claiming
-// publication showing up in the community's database, another publication may claim the transaction.
+// the author gave up) must not burn the transaction forever, and must not make the author wait either:
+// they have paid, and they can only publish again as a newly signed publication.
 //
-// The hold must outlast the claiming publication's challenge exchange: until that exchange is closed the
-// publication can still land, and a transaction released earlier would back two replies. pkc-js keeps an
-// exchange open for community._challengeExchangeTtlMs. The margin covers the time between the last answer
-// pkc-js accepts and the comment reaching the database.
-const HOLD_MARGIN_SECONDS = 60;
-// Used when pkc-js does not report how long it keeps an exchange open.
+// So a transaction is held for the publication that claimed it only while that publication can still
+// land, which is while pkc-js has its challenge exchange open. pkc-js keeps the open exchanges in
+// community._inFlightPublicationExchanges, keyed by the publication's signature, from the request's
+// arrival until the publication is stored or the exchange has failed. The entry outlives this challenge's
+// own call, so a claim is never free while its publication is still on its way to the database.
+//
+// Used when pkc-js does not expose that map: a flat hold counted from the claim, long enough to outlast
+// any exchange.
 const HOLD_FALLBACK_SECONDS = 15 * 60;
 
-const getHoldSeconds = (community: LocalCommunity): number => {
-  const ttlMs = (community as { _challengeExchangeTtlMs?: unknown })._challengeExchangeTtlMs;
-  if (typeof ttlMs !== "number" || !Number.isFinite(ttlMs) || ttlMs <= 0) return HOLD_FALLBACK_SECONDS;
-  return Math.ceil(ttlMs / 1000) + HOLD_MARGIN_SECONDS;
+const getInFlightExchanges = (community: LocalCommunity): { has(signature: string): boolean } | undefined => {
+  const exchanges = (community as { _inFlightPublicationExchanges?: unknown })._inFlightPublicationExchanges;
+  return exchanges instanceof Map ? exchanges : undefined;
 };
 
 interface UsedTxRecord {
@@ -274,8 +275,11 @@ const isUsedTxRecord = (value: unknown): value is UsedTxRecord =>
   typeof (value as UsedTxRecord).signature === "string" &&
   typeof (value as UsedTxRecord).claimedAt === "number";
 
-// Binds every hash to the publication claiming it, or names the hash that another publication holds.
-// `heldUntil` is set when that publication has not landed: the time, in seconds, the hold on the hash ends.
+// Binds every hash to the publication claiming it, or names the hash that another publication holds:
+// "landed" when that publication is in the community, "held" when it can still land. `heldUntil`, in
+// seconds, is known only for the fallback hold.
+type ClaimConflict = { conflict: string; state: "landed" } | { conflict: string; state: "held"; heldUntil?: number };
+
 const claimTransactions = ({
   community,
   chainId,
@@ -288,7 +292,7 @@ const claimTransactions = ({
   hashes: string[];
   publicationSignature: string;
   nowSeconds: number;
-}): Promise<{ conflict: string; heldUntil?: number } | undefined> =>
+}): Promise<ClaimConflict | undefined> =>
   withClaimLock(async () => {
     const storage = (await community._pkc._createStorageLRU({
       cacheName: USED_TX_CACHE_NAME,
@@ -300,17 +304,22 @@ const claimTransactions = ({
     // The chain ID is part of the key: a hash on one chain says nothing about the same hash on another.
     const communityId = community.publicKey ?? community.address;
     const keyOf = (hash: string): string => `${communityId}\n${chainId}\n${hash}`;
-    const holdSeconds = getHoldSeconds(community);
+    const inFlightExchanges = getInFlightExchanges(community);
 
     for (const hash of hashes) {
       const record = await storage.getItem(keyOf(hash));
       if (!isUsedTxRecord(record) || record.signature === publicationSignature) continue;
 
+      // Both reads are synchronous, so the claiming publication cannot land between them.
       if (community._dbHandler.queryCommentBySignatureEncoded(record.signature) !== undefined) {
-        return { conflict: hash };
+        return { conflict: hash, state: "landed" };
       }
-      const heldUntil = record.claimedAt + holdSeconds;
-      if (nowSeconds < heldUntil) return { conflict: hash, heldUntil };
+      if (inFlightExchanges) {
+        if (inFlightExchanges.has(record.signature)) return { conflict: hash, state: "held" };
+        continue;
+      }
+      const heldUntil = record.claimedAt + HOLD_FALLBACK_SECONDS;
+      if (nowSeconds < heldUntil) return { conflict: hash, state: "held", heldUntil };
     }
 
     const record: UsedTxRecord = { signature: publicationSignature, claimedAt: nowSeconds };
@@ -683,12 +692,14 @@ const getChallenge = async ({
     publicationSignature: comment.signature.signature,
     nowSeconds
   });
-  if (claimResult?.heldUntil !== undefined) {
+  if (claimResult?.state === "held") {
     // Not a final answer, so it must not read like one: the author has paid, and the transaction is free
     // again once the hold is over.
     return reject(
       `Transaction ${claimResult.conflict} is held for another publication that claimed it and has not landed yet. ` +
-        `Unless that one lands, the transaction is free again at ${new Date(claimResult.heldUntil * 1000).toISOString()}. Publish again after that.`
+        (claimResult.heldUntil !== undefined
+          ? `Unless that one lands, the transaction is free again at ${new Date(claimResult.heldUntil * 1000).toISOString()}. Publish again after that.`
+          : "Its challenge exchange is still open. Unless it lands, the transaction is free again as soon as that exchange ends. Publish again then.")
     );
   }
   if (claimResult) {
@@ -716,5 +727,5 @@ function ChallengeFileFactory({ challengeSettings }: { challengeSettings: Commun
   };
 }
 
-export { description, optionInputs, getChallenge, validateChallengeSettings, HOLD_FALLBACK_SECONDS, HOLD_MARGIN_SECONDS };
+export { description, optionInputs, getChallenge, validateChallengeSettings, HOLD_FALLBACK_SECONDS };
 export default ChallengeFileFactory;
