@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.3](https://github.com/bitsocialnet/tipping-challenge/compare/v0.3.2...v0.3.3) (2026-12-03)
+
+### Bug Fixes
+
+* **challenge:** support pkc-js 0.0.171 in Tipping ([abfed81](https://github.com/bitsocialnet/tipping-challenge/commit/abfed81620620904d8723f9120a65e0a140b231b))
+
 ## [0.3.2](https://github.com/bitsocialnet/tipping-challenge/compare/v0.3.1...v0.3.2) (2026-12-01)
 
 ### Features
