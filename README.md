@@ -247,7 +247,7 @@ The claim does not name a token, so the rule for which transfer is the tip is pa
 
 `from` in rule 2 is the sender in the event. It need not be the wallet that sent the transaction, but both must be wallets of the tipper: [the tipper sends every claimed transaction](#who-sends-the-transaction). So a tipper with two proven wallets can move a token out of one with a `transferFrom` sent by the other. A tip submitted by a relayer, a bundler or any other account does not verify.
 
-**In a transaction that carries both the tip and its fee, the tip's transfer comes first.** The two can be told apart by their receivers, except when `tipping/v1/feeRecipient` is also a wallet of the author being tipped, which is the normal case when a community's owner is tipped on their own comment. Both transfers then go from the tipper to the same address, and rule 2 takes the first one as the tip. A batch that puts the fee first is read as a tip of the fee's amount with the real tip as its fee, or is rejected when the fee's amount is below `minAmount`.
+**In a transaction that carries both the tip and its fee, the client MUST put the tip's transfer first.** The two can be told apart by their receivers, except when `tipping/v1/feeRecipient` is also a wallet of the author being tipped, which is the normal case when a community's owner is tipped on their own comment. Both transfers then go from the tipper to the same address, and rule 2 takes the first one as the tip. The community node does not check the order and cannot: nothing in the transaction says which of the two the tipper meant. A batch that puts the fee first is read as a tip of the fee's amount with the real tip as its fee, or is rejected when the fee's amount is below `minAmount`.
 
 An ERC-20 `Transfer` has two indexed arguments and the amount in the data. An ERC-721 `Transfer` has three indexed arguments, the last being the token ID. An event of one shape on an entry of the other type is ignored.
 
@@ -259,7 +259,7 @@ The fee is a second transfer, on the same chain ID, from any of the tipper's val
 
 | Fee is paid in | Where the challenge looks |
 |---|---|
-| An ERC-20 | A `Transfer` event of that token from one of the tipper's wallets to the fee recipient, in `feeTxHash` if given, else in `txHash`. It must be a different event from the tip itself, and in `txHash` it comes after the tip: see [Finding the tip](#finding-the-tip) |
+| An ERC-20 | A `Transfer` event of that token from one of the tipper's wallets to the fee recipient, in `feeTxHash` if given, else in `txHash`. It must be a different event from the tip itself. The order of the two in `txHash` is the client's to get right: see [Finding the tip](#finding-the-tip) |
 | The native coin | `feeTxHash` must be given and must differ from `txHash`. That transaction must be sent by one of the tipper's wallets to the fee recipient with a value of at least the fee |
 
 So an ERC-20 or ERC-721 tip can carry its fee in the same transaction only when the client builds a batch itself and the tipper's wallet sends it. Otherwise the fee is a separate transaction. A native coin fee is always its own transaction.
