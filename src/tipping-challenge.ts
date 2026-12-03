@@ -6,7 +6,8 @@ import type {
   ChallengeResultInput,
   CommunityChallengeSetting,
   GetChallengeArgsInput,
-  LocalCommunity
+  LocalCommunity,
+  ValidateChallengeSettingsArgsInput
 } from "./types.js";
 import {
   DEFAULT_MIN_CONFIRMATIONS,
@@ -124,13 +125,24 @@ const parseSettings = (challengeSettings: CommunityChallengeSetting | undefined)
 
 // Sync and no network, per pkc-js docs/protocol/challenge-authoring.md: it runs on every community start.
 // Takes the log pkc-js passes but writes nothing to it: a throw already reaches the owner as the edit's error.
+// pkc-js runs it on every create and edit, with the community as that edit leaves it, so the checks on
+// the community hold whichever of the two settings an edit changes.
 const validateChallengeSettings = ({
-  challengeSettings
-}: {
+  challengeSettings,
+  community
+}: Pick<ValidateChallengeSettingsArgsInput, "community" | "log"> & {
   challengeSettings: CommunityChallengeSetting;
-  log: ChallengeLog;
 }): void => {
   const publicOptions = challengeSettings.publicOptions ?? [];
+
+  // A community that replaces author identities serves each comment under an alias key, without
+  // author.wallets. A tip record names wallets the served comments do not prove, so no client can display
+  // it, and the tipper has paid for nothing.
+  if (community.features?.pseudonymityMode !== undefined) {
+    throw new Error(
+      `the tipping challenge cannot be used while features.pseudonymityMode is set ("${community.features.pseudonymityMode}"): the community serves comments without author.wallets, so a tip it accepted could never be displayed. Remove the tipping challenge or unset features.pseudonymityMode`
+    );
+  }
 
   // pkc-js does not run a challenge for an author matched by one of its exclude items. Here that means a
   // reply whose tip was already paid is accepted with no verification and no tip in its comment update,

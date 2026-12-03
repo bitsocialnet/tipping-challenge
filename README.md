@@ -351,11 +351,11 @@ Proofs signed with the earlier draft string that does not name `walletAddress`, 
 - **Tipping is designed for a wallet inside the client.** The parent binding needs a suffix that a wallet's own send screen will not add, so a plain wallet app, an exchange withdrawal or a contract wallet cannot produce a verifiable tip. `tipping/v1` assumes the client holds the tipping wallet's key itself: the user funds that wallet from another one, and the client builds and sends every tip. Sending through a separate connected wallet, such as MetaMask, is out of scope for v1. No rule rejects such a transaction when the wallet sends the data unchanged, but that path is not designed for or tested. See [Future work](#future-work).
 - **No sponsored gas.** [The tipper sends every claimed transaction](#who-sends-the-transaction), so the tipper's wallet needs the chain's native coin for gas, even for an ERC-20 or ERC-721 tip. Relayers, paymasters and ERC-4337 bundlers cannot submit a tip.
 - **A tip payment is recognisable on chain.** The suffix marks the transaction as a tip, whether or not the community shows it. Anyone who holds a comment's CID can hash it and match the payment to that comment, even when the reply was rejected or the tip is hidden.
-- **Communities that hide authors.** Tipping does not work in a community that replaces author identities (`features.pseudonymityMode`). Such a community stores and serves each comment under an alias key and without `author.wallets`, so a comment there has no proven wallet: a client that follows [step 1](#1-find-out-whether-the-community-accepts-tips) offers no tip, and the challenge rejects a tip paid to the author's real wallet.
+- **Communities that hide authors.** Tipping does not work in a community that replaces author identities (`features.pseudonymityMode`), and the community node refuses to combine the two: an edit that leaves a community with both the tipping challenge and `pseudonymityMode` is rejected, whichever of the two it changes. Such a community stores and serves each comment under an alias key and without `author.wallets`, so a comment there has no proven wallet, and a tip it accepted could not be displayed by any client.
 
-  **A tip to an owner, admin or moderator there is accepted and can never be shown.** Such a community keeps the identity of its owner, admins and moderators, so their comments still carry `author.wallets`. A regular author who tips one of them passes every check, and `tip` is written to the reply's comment update. The reply is then stored and served under an alias key and without `author.wallets`, so the check in [Display verified tips only](#5-display-verified-tips-only) fails in every client. Do not offer a tip in a community that has `features.pseudonymityMode` set.
+  The refusal is wider than the problem. Such a community keeps the identity of its owner, admins and moderators, so a tip from one of them to another would verify and display. It is refused with the rest, because a tip from a regular author to one of them would pass every check and then be served under an alias key, where the check in [Display verified tips only](#5-display-verified-tips-only) fails in every client. A client SHOULD still not offer a tip in a community that has `features.pseudonymityMode` set: another implementation of this contract may not refuse it.
 
-  The node does not refuse to save the challenge on such a community, and cannot yet: the hook that checks the settings is not given the community, and does not run when a later edit turns `pseudonymityMode` on ([pkc-js#649](https://github.com/pkcprotocol/pkc-js/issues/649)). Three things stand in the way of supporting it in v1:
+  Three things stand in the way of supporting it in v1:
   - **An aliased recipient has no wallet.** The node keeps the real public key and name of an aliased author, but not their `author.wallets`, so rule 6 of [What a valid tip is](#what-a-valid-tip-is) always rejects. The tipper's side is not the problem: the challenge runs on the original request, before the alias is applied, so it sees the tipper's own `author.wallets`.
   - **The self-tip check would compare the wrong key.** The parent comment is signed by the alias key, so rule 4 would not catch an author tipping themselves.
   - **A fix would cost what the contract promises.** The community could publish a receiving address for each aliased comment, but a [wallet proof](#wallet-proofs) is signed against the author's real key, which readers never see. No client could check that the address came from the author, so the community could intercept a tip. The verified result also names the transaction, and the transaction shows both wallets, so one wallet used under several aliases ties those aliases together.
@@ -577,7 +577,7 @@ To show a total on a comment, sum the verified tips of its loaded replies, per `
 
 ## Installation
 
-The challenge runs on the community node. The node needs pkc-js 0.0.165 or later, which passes the challenge the logger it writes to, and Node.js 22.19 or later, which is what pkc-js requires. The package is ESM-only. Install it in one of the ways below, then set it on the community as [Configuration](#configuration) describes.
+The challenge runs on the community node. The node needs pkc-js 0.0.171 or later, which shows the challenge the community when its settings are checked, and Node.js 22.19 or later, which is what pkc-js requires. The package is ESM-only. Install it in one of the ways below, then set it on the community as [Configuration](#configuration) describes.
 
 ### With bitsocial-cli
 
@@ -717,6 +717,7 @@ Chain IDs with a built-in public RPC: 1 (Ethereum), 10 (OP Mainnet), 56 (BNB Sma
 Settings are checked when they are saved. The edit is rejected when:
 
 - `exclude` is set on the challenge;
+- the community has `features.pseudonymityMode` set, or the edit sets it: see [Communities that hide authors](#known-gaps);
 - `tipping/v1/tokens` is not in `publicOptions`, or the list is malformed;
 - a token has a fee and `tipping/v1/feeRecipient` is missing, is not an address, or is not in `publicOptions`;
 - `tipping/v1/feeRecipient` is set but no token has a fee;

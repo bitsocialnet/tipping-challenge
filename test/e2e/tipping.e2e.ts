@@ -544,23 +544,52 @@ describe("a comment that carries its own tip field", () => {
 });
 
 describe("a community that hides authors", () => {
-  // The community replaces each author's identity with an alias: the comment it stores and serves has the
-  // alias's key and no author.wallets. So there is no proven wallet to tip, for a client or for the challenge.
-  it("offers no wallet to tip, and rejects a tip paid to the author's real wallet", async () => {
-    const hidden = await createTippingCommunity({ pseudonymityMode: "per-author" });
-    const recipient = await createAuthor();
-    const tipper = await createAuthor();
-    const post = await createPost(recipient, hidden);
+  // Such a community replaces each author's identity with an alias: the comment it stores and serves has
+  // the alias's key and no author.wallets, so a tip it accepted could never be displayed. pkc-js runs the
+  // challenge's settings check on every edit, with the community as the edit leaves it, so the two settings
+  // cannot be combined in either order.
+  // Built when a test runs: the token list and the chain's URL are set up in beforeAll.
+  const tippingChallenge = (): Record<string, unknown> => ({
+    name: CHALLENGE_NAME,
+    options: {
+      "tipping/v1/tokens": JSON.stringify(tokens),
+      "tipping/v1/feeRecipient": feeRecipient,
+      rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
+    },
+    publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient"]
+  });
+  const editError = (target: Community, edit: Record<string, unknown>): Promise<{ details?: unknown } | undefined> =>
+    target.edit(edit as Parameters<Community["edit"]>[0]).then(
+      () => undefined,
+      (e: unknown) => e as { details?: unknown }
+    );
+  const refusal = "the tipping challenge cannot be used while features.pseudonymityMode is set";
 
-    // What a client sees: no wallets, so by the README it offers no tip.
-    expect((post.author as { wallets?: unknown }).wallets).toBeUndefined();
-    expect(post.signature?.publicKey).not.toBe(recipient.signer.publicKey);
+  it("refuses to hide authors in a community that runs the tipping challenge", async () => {
+    const created = await pkc.createCommunity({});
+    await created.edit({ settings: { ...created.settings, challenges: [tippingChallenge()] } } as Parameters<Community["edit"]>[0]);
 
-    // A tipper who pays the real wallet anyway gets no tip shown.
-    const claim = await tipNative(tipper, recipient.account.address, 1000n, post.cid as string);
-    const result = await publish(await createReply(tipper, post, claim, { target: hidden }));
-    expect(result.success).toBe(false);
-    expect(result.why).toContain("The author being tipped has no valid author.wallets entry");
+    const error = await editError(created, { features: { pseudonymityMode: "per-author" } });
+    expect(JSON.stringify(error?.details)).toContain(refusal);
+    expect(created.features?.pseudonymityMode).toBeUndefined();
+  });
+
+  it("refuses to add the tipping challenge to a community that hides authors", async () => {
+    const created = await pkc.createCommunity({});
+    await created.edit({ features: { pseudonymityMode: "per-author" } } as Parameters<Community["edit"]>[0]);
+
+    const error = await editError(created, { settings: { ...created.settings, challenges: [tippingChallenge()] } });
+    expect(JSON.stringify(error?.details)).toContain(refusal);
+    expect((created.settings?.challenges ?? []).some((challenge) => challenge.name === CHALLENGE_NAME)).toBe(false);
+  });
+
+  it("refuses an edit that sets both at once", async () => {
+    const created = await pkc.createCommunity({});
+    const error = await editError(created, {
+      features: { pseudonymityMode: "per-reply" },
+      settings: { ...created.settings, challenges: [tippingChallenge()] }
+    });
+    expect(JSON.stringify(error?.details)).toContain(refusal);
   });
 });
 
