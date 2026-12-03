@@ -24,7 +24,12 @@ describe("factory", () => {
     const file = tippingChallenge({ challengeSettings: buildSettings({ tokens: "not json" }), log: makeLog() });
     expect(file.type).toBe("text/plain");
     expect(typeof file.getChallenge).toBe("function");
-    expect(file.validateChallengeSettings).toBe(validateChallengeSettings);
+    expect(file.validateChallengeSettings).toBeTypeOf("function");
+    expect(() => file.validateChallengeSettings!({
+      community: {} as Parameters<NonNullable<typeof file.validateChallengeSettings>>[0]["community"],
+      challengeIndex: 0,
+      log: makeLog()
+    })).toThrow();
     expect(file.optionInputs).toBe(optionInputs);
   });
 
