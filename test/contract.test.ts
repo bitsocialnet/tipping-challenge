@@ -100,6 +100,8 @@ describe("parseTipTokens", () => {
     ["chainId zero", tokens([{ chainId: 0, type: "native" }]), /chainId must be a positive integer/],
     ["chainId negative", tokens([{ chainId: -1, type: "native" }]), /chainId must be a positive integer/],
     ["chainId fractional", tokens([{ chainId: 1.5, type: "native" }]), /chainId must be a positive integer/],
+    // 2^53: one above the largest integer every JSON parser reads the same way.
+    ["chainId above 2^53 - 1", '[{"chainId":9007199254740992,"type":"native"}]', /chainId must be a positive integer/],
     ["unknown type", tokens([{ chainId: 1, type: "erc1155", address: NFT }]), /type must be one of/],
     ["native with address", tokens([{ chainId: 1, type: "native", address: USDC }]), /left out for the native coin/],
     ["erc20 without address", tokens([{ chainId: 1, type: "erc20" }]), /0x address/],
@@ -174,6 +176,11 @@ describe("parseTipTokens", () => {
     ]
   ])("rejects %s", (_name, raw, message) => {
     expect(() => parseTipTokens(raw)).toThrow(message);
+  });
+
+  it("accepts the largest chain ID, 2^53 - 1", () => {
+    expect(parseTipTokens('[{"chainId":9007199254740991,"type":"native"}]')[0]?.chainId).toBe(Number.MAX_SAFE_INTEGER);
+    expect(parseTipClaim({ chainId: Number.MAX_SAFE_INTEGER, txHash: `0x${"ab".repeat(32)}` }).chainId).toBe(Number.MAX_SAFE_INTEGER);
   });
 
   it("rejects more than the maximum number of entries", () => {
