@@ -52,6 +52,10 @@ interface PublishResult {
   success: boolean;
   // every reason the community gave, joined: the verification's reason and each challenge's error
   why: string;
+  // whether the community stored the publication as pending a moderator's approval
+  pendingApproval: boolean;
+  // the tip record in the comment update the community answered with, if any
+  tip: Record<string, unknown> | undefined;
 }
 
 // --- the README's client snippets ---------------------------------------------------------------------
@@ -208,7 +212,8 @@ const publish = (comment: Comment): Promise<PublishResult> =>
     comment.once("challengeverification", (verification) => {
       clearTimeout(timer);
       const why = [verification.reason, ...Object.values(verification.challengeErrors ?? {})].filter(Boolean).join(" | ");
-      resolve({ success: verification.challengeSuccess, why });
+      const update = (verification as { commentUpdate?: { pendingApproval?: boolean; tip?: Record<string, unknown> } }).commentUpdate;
+      resolve({ success: verification.challengeSuccess, why, pendingApproval: update?.pendingApproval === true, tip: update?.tip });
     });
     comment.publish().catch((error: unknown) => {
       clearTimeout(timer);
@@ -975,6 +980,293 @@ describe("the community's other challenges", () => {
   });
 });
 
+describe("pendingApproval on the tipping challenge", () => {
+  // pkc-js sends a publication to pending approval when a challenge that has pendingApproval set returns
+  // success. The tipping challenge returns success for every comment that carries no claim, so the flag
+  // holds every post and reply in the community, not only tip replies. These tests pin that down, and what
+  // happens to a claimed transaction while its reply is pending, disapproved, and purged.
+  const feeFree = (): TokenEntry[] => [{ chainId: E2E_CHAIN_ID, type: "native", minAmount: "1000" }];
+  const PURGE_AFTER_SECONDS = 4;
+  let held: Community;
+  let moderator: Author;
+  let recipient: Author;
+  let post: Comment;
+
+  const moderate = async (cid: string, commentModeration: Record<string, unknown>): Promise<void> => {
+    const moderation = await pkc.createCommentModeration({
+      communityAddress: held.address,
+      commentCid: cid,
+      commentModeration,
+      signer: moderator.signer
+    } as Parameters<PKCInstance["createCommentModeration"]>[0]);
+    const result = await publish(moderation as unknown as Comment);
+    expect(result, result.why).toMatchObject({ success: true });
+  };
+  const tipTo = async (tipper: Author): Promise<TipClaim> => ({
+    chainId: E2E_CHAIN_ID,
+    txHash: await sendNative(tipper, recipient.account.address, 1000n, post.cid as string)
+  });
+
+  beforeAll(async () => {
+    moderator = await createAuthor();
+    held = await pkc.createCommunity({});
+    await held.edit({
+      roles: { [moderator.signer.address]: { role: "moderator" } },
+      // Disapproved comments are deleted a few seconds after the disapproval: long enough for a test to
+      // publish while one is still stored.
+      settings: {
+        ...held.settings,
+        purgeDisapprovedCommentsOlderThan: PURGE_AFTER_SECONDS,
+        challenges: [
+          {
+            name: CHALLENGE_NAME,
+            pendingApproval: true,
+            options: { "tipping/v1/tokens": JSON.stringify(feeFree()), rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl }) },
+            publicOptions: ["tipping/v1/tokens"]
+          }
+        ]
+      }
+    } as Parameters<Community["edit"]>[0]);
+    await startCommunity(held);
+
+    recipient = await createAuthor();
+    post = await pkc.createComment({
+      communityAddress: held.address,
+      signer: recipient.signer,
+      author: { wallets: recipient.wallets },
+      title: `post ${Math.random()}`,
+      content: "a post worth tipping"
+    } as Parameters<PKCInstance["createComment"]>[0]);
+  });
+
+  it("holds a post that carries no claim", async () => {
+    const result = await publish(post);
+    expect(result, result.why).toMatchObject({ success: true, pendingApproval: true });
+    expect(result.tip).toBeUndefined();
+    // Nobody can reply to a comment that is pending, so the moderator approves it for the tests below.
+    await moderate(post.cid as string, { approved: true });
+  });
+
+  it("holds a reply that carries no claim", async () => {
+    const author = await createAuthor();
+    const result = await publish(await createReply(author, post, undefined, { target: held }));
+    expect(result, result.why).toMatchObject({ success: true, pendingApproval: true });
+    expect(result.tip).toBeUndefined();
+  });
+
+  it("rejects a reply with a bad claim, and does not hold it", async () => {
+    const tipper = await createAuthor();
+    // A payment made for another comment.
+    const txHash = await sendNative(tipper, recipient.account.address, 1000n, "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG");
+    const reply = await createReply(tipper, post, { chainId: E2E_CHAIN_ID, txHash }, { target: held });
+    const result = await publish(reply);
+    expect(result.success).toBe(false);
+    expect(result.pendingApproval).toBe(false);
+    expect(result.why).toContain("parent binding");
+    expect(reply.cid).toBeUndefined();
+  });
+
+  it("holds a reply with a valid tip, and shows the tip once a moderator approves it", async () => {
+    const tipper = await createAuthor();
+    const claim = await tipTo(tipper);
+    const reply = await createReply(tipper, post, claim, { target: held });
+    const result = await publish(reply);
+    expect(result, result.why).toMatchObject({ success: true, pendingApproval: true });
+    // The tip record is already in the comment update the community answers with.
+    expect(result.tip).toMatchObject({ contract: "tipping/v1", txHash: claim.txHash, amount: "1000" });
+
+    // A pending reply uses its transaction: a second reply that claims it is rejected.
+    const second = await publish(await createReply(tipper, post, claim, { target: held }));
+    expect(second.success).toBe(false);
+    expect(second.why).toContain("already been used");
+
+    await moderate(reply.cid as string, { approved: true });
+    expect(await readTip(reply.cid as string)).toMatchObject({ contract: "tipping/v1", txHash: claim.txHash, amount: "1000" });
+  });
+
+  const isStored = (cid: string): boolean =>
+    (held as unknown as { _dbHandler: { queryComment(cid: string): unknown } })._dbHandler.queryComment(cid) !== undefined;
+
+  // pkc-js keeps a disapproved comment when the moderation says more than `approved: false`, here a
+  // reason, and deletes it after settings.purgeDisapprovedCommentsOlderThan.
+  it("keeps the transaction of a disapproved reply used while the reply is stored, and frees it once the reply is purged", async () => {
+    const tipper = await createAuthor();
+    const claim = await tipTo(tipper);
+    const reply = await createReply(tipper, post, claim, { target: held });
+    const result = await publish(reply);
+    expect(result, result.why).toMatchObject({ success: true, pendingApproval: true });
+    const cid = reply.cid as string;
+    expect(isStored(cid)).toBe(true);
+
+    await moderate(cid, { approved: false, reason: "not this one" });
+    const whileStored = await publish(await createReply(tipper, post, claim, { target: held }));
+    expect(isStored(cid)).toBe(true);
+    expect(whileStored.success).toBe(false);
+    expect(whileStored.why).toContain("already been used");
+
+    // pkc-js deletes the disapproved reply. The payment can then back a new reply.
+    await waitUntil("pkc-js purges the disapproved reply", () => !isStored(cid));
+    const accepted = await publish(await createReply(tipper, post, claim, { target: held }));
+    expect(accepted, accepted.why).toMatchObject({ success: true, pendingApproval: true });
+    expect(accepted.tip).toMatchObject({ txHash: claim.txHash, amount: "1000" });
+  });
+
+  // A moderation that says only `approved: false` makes pkc-js delete the comment at once.
+  it("frees the transaction at once when a plain disapproval makes pkc-js delete the reply", async () => {
+    const tipper = await createAuthor();
+    const claim = await tipTo(tipper);
+    const reply = await createReply(tipper, post, claim, { target: held });
+    const result = await publish(reply);
+    expect(result, result.why).toMatchObject({ success: true, pendingApproval: true });
+
+    await moderate(reply.cid as string, { approved: false });
+    expect(isStored(reply.cid as string)).toBe(false);
+
+    const accepted = await publish(await createReply(tipper, post, claim, { target: held }));
+    expect(accepted, accepted.why).toMatchObject({ success: true, pendingApproval: true });
+    expect(accepted.tip).toMatchObject({ txHash: claim.txHash, amount: "1000" });
+  });
+});
+
+describe("tips to and from the community's owner, admins and moderators", () => {
+  // The challenge has no code that looks at roles, so a tip to or from a role holder should be verified,
+  // recorded and displayed like any other. pkc-js treats role holders differently in several places, so
+  // this is run in a real community.
+  const roleNames = ["owner", "admin", "moderator"] as const;
+  type Party = (typeof roleNames)[number] | "regular";
+  let staffed: Community;
+  const authors = {} as Record<Party, Author>;
+  const posts = {} as Record<Party, Comment>;
+
+  // "Read a tip record": BSIP-24's wallet check, on the comments as the community serves them. `from` is a
+  // valid wallet of the reply's author, `to` is a valid wallet of the parent's author and not one of the
+  // tipper's, and the two comments are signed by different keys.
+  const isValidWallet = async (entry: unknown, authorKeyAddress: string): Promise<boolean> => {
+    const wallet = entry as { address: Address; timestamp: number; signature: { signature: Hex; type: string } };
+    return (
+      wallet.signature.type === "eip191" &&
+      (await publicClient.verifyMessage({
+        address: wallet.address,
+        message: getWalletMessageToSign(authorKeyAddress, wallet.address, wallet.timestamp),
+        signature: wallet.signature.signature
+      }))
+    );
+  };
+  const servedWallets = async (cid: string, author: Author): Promise<{ addresses: string[]; publicKey: string }> => {
+    const loaded = await pkc.createComment({ cid });
+    await loaded.update();
+    try {
+      await waitUntil("the comment loads", () => loaded.signature !== undefined);
+      const wallets = (loaded.author as { wallets?: Record<string, { address: string }> }).wallets ?? {};
+      const addresses: string[] = [];
+      for (const entry of Object.values(wallets)) {
+        if (await isValidWallet(entry, author.signer.address)) addresses.push(entry.address.toLowerCase());
+      }
+      return { addresses, publicKey: loaded.signature?.publicKey as string };
+    } finally {
+      await loaded.stop();
+    }
+  };
+  const expectWalletChecked = async (tip: Record<string, unknown>, reply: Comment, tipper: Author, parent: Comment, tipped: Author) => {
+    const fromSide = await servedWallets(reply.cid as string, tipper);
+    const toSide = await servedWallets(parent.cid as string, tipped);
+    expect(tip["contract"]).toBe("tipping/v1");
+    expect(fromSide.publicKey).not.toBe(toSide.publicKey);
+    expect(fromSide.addresses).toContain((tip["from"] as string).toLowerCase());
+    expect(toSide.addresses).toContain((tip["to"] as string).toLowerCase());
+    expect(fromSide.addresses).not.toContain((tip["to"] as string).toLowerCase());
+  };
+
+  const tip = async (from: Party, to: Party): Promise<void> => {
+    const tipper = authors[from];
+    const parent = posts[to];
+    const txHash = await sendNative(tipper, authors[to].account.address, 1000n, parent.cid as string);
+    const reply = await createReply(tipper, parent, { chainId: E2E_CHAIN_ID, txHash }, { target: staffed });
+    const result = await publish(reply);
+    expect(result, `${from} tips ${to}: ${result.why}`).toMatchObject({ success: true, pendingApproval: false });
+
+    const record = await readTip(reply.cid as string);
+    expect(record, `${from} tips ${to}`).toEqual({
+      contract: "tipping/v1",
+      chainId: E2E_CHAIN_ID,
+      txHash,
+      type: "native",
+      from: tipper.account.address,
+      to: authors[to].account.address,
+      amount: "1000"
+    });
+    await expectWalletChecked(record as Record<string, unknown>, reply, tipper, parent, authors[to]);
+  };
+
+  beforeAll(async () => {
+    for (const party of [...roleNames, "regular"] as const) authors[party] = await createAuthor();
+    staffed = await pkc.createCommunity({});
+    await staffed.edit({
+      roles: Object.fromEntries(roleNames.map((role) => [authors[role].signer.address, { role }])),
+      settings: {
+        ...staffed.settings,
+        challenges: [
+          {
+            name: CHALLENGE_NAME,
+            options: {
+              "tipping/v1/tokens": JSON.stringify([{ chainId: E2E_CHAIN_ID, type: "native", minAmount: "1000" }]),
+              rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
+            },
+            publicOptions: ["tipping/v1/tokens"]
+          }
+        ]
+      }
+    } as Parameters<Community["edit"]>[0]);
+    await startCommunity(staffed);
+    for (const party of [...roleNames, "regular"] as const) posts[party] = await createPost(authors[party], staffed);
+  });
+
+  it.each(roleNames)("records a regular author's tip to the %s", async (role) => {
+    await tip("regular", role);
+  });
+
+  it.each(roleNames)("records a tip from the %s to a regular author", async (role) => {
+    await tip(role, "regular");
+  });
+
+  it("records a tip from one role holder to another", async () => {
+    await tip("admin", "moderator");
+    await tip("moderator", "owner");
+  });
+
+  // pkc-js accepts a moderator's reply in a locked thread and rejects a regular author's. A payment made
+  // for a reply that pkc-js rejects is not used up: the same claim is accepted once the thread is unlocked.
+  it("records a moderator's tip in a locked thread, and leaves a regular author's payment unused until it is unlocked", async () => {
+    const lock = async (locked: boolean): Promise<void> => {
+      const moderation = await pkc.createCommentModeration({
+        communityAddress: staffed.address,
+        commentCid: posts.regular.cid,
+        commentModeration: { locked },
+        signer: authors.moderator.signer
+      } as Parameters<PKCInstance["createCommentModeration"]>[0]);
+      const result = await publish(moderation as unknown as Comment);
+      expect(result, result.why).toMatchObject({ success: true });
+    };
+    const outsider = await createAuthor();
+    const parentCid = posts.regular.cid as string;
+    await lock(true);
+
+    const txHash = await sendNative(outsider, authors.regular.account.address, 1000n, parentCid);
+    const claim = { chainId: E2E_CHAIN_ID, txHash };
+    const refused = await publish(await createReply(outsider, posts.regular, claim, { target: staffed }));
+    expect(refused.success).toBe(false);
+    expect(refused.why).toMatch(/lock/i);
+
+    await tip("moderator", "regular");
+
+    await lock(false);
+    const reply = await createReply(outsider, posts.regular, claim, { target: staffed });
+    const accepted = await publish(reply);
+    expect(accepted, accepted.why).toMatchObject({ success: true });
+    expect(await readTip(reply.cid as string)).toMatchObject({ txHash, amount: "1000" });
+  });
+});
+
 describe("a community that requires confirmations", () => {
   it("publishes the number, rejects a tip that has too few, and accepts the same signed reply once it has them", async () => {
     const strict = await createTippingCommunity(undefined, { [String(E2E_CHAIN_ID)]: 3 });
@@ -1140,6 +1432,148 @@ describe("a transaction backs one tip only", () => {
     const second = await publish(await createReply(tipper, post, claim));
     expect(second.success).toBe(false);
     expect(second.why).toContain("already been used");
+  });
+});
+
+describe("the hold on a claimed transaction", () => {
+  // A transaction is held for the first publication that claims it, for as long as that publication can
+  // still be stored. If the hold ended sooner, a second publication could pass with the same transaction,
+  // the first be stored after it, and one payment get two tip records.
+  const createQuestionCommunity = async (exchangeTtlMs?: number): Promise<Community> => {
+    const created = await pkc.createCommunity({});
+    await created.edit({
+      settings: {
+        ...created.settings,
+        challenges: [
+          {
+            name: CHALLENGE_NAME,
+            options: {
+              "tipping/v1/tokens": JSON.stringify([{ chainId: E2E_CHAIN_ID, type: "native", minAmount: "1000" }]),
+              rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
+            },
+            publicOptions: ["tipping/v1/tokens"]
+          },
+          { name: "question", options: { question: "What is the password?", answer: "right" } }
+        ]
+      }
+    } as Parameters<Community["edit"]>[0]);
+    // How long pkc-js keeps a challenge exchange open for an author who does not answer: 10 minutes by
+    // default. Read when the community starts.
+    if (exchangeTtlMs !== undefined) (created as unknown as { _challengeExchangeTtlMs: number })._challengeExchangeTtlMs = exchangeTtlMs;
+    await startCommunity(created);
+    return created;
+  };
+  const setUp = async (target: Community) => {
+    const recipient = await createAuthor();
+    const tipper = await createAuthor();
+    const post = await pkc.createComment({
+      communityAddress: target.address,
+      signer: recipient.signer,
+      author: { wallets: recipient.wallets },
+      title: `post ${Math.random()}`,
+      content: "a post worth tipping",
+      challengeRequest: { challengeAnswers: { "1": "right" } }
+    } as Parameters<PKCInstance["createComment"]>[0]);
+    const posted = await publish(post);
+    expect(posted, posted.why).toMatchObject({ success: true });
+
+    const claim = JSON.stringify({
+      chainId: E2E_CHAIN_ID,
+      txHash: await sendNative(tipper, recipient.account.address, 1000n, post.cid as string)
+    });
+    const replyWith = (answers: Record<string, string>): Promise<Comment> =>
+      pkc.createComment({
+        communityAddress: target.address,
+        signer: tipper.signer,
+        author: { wallets: tipper.wallets },
+        parentCid: post.cid,
+        postCid: post.cid,
+        content: `reply ${Math.random()}`,
+        challengeRequest: { challengeAnswers: answers }
+      } as Parameters<PKCInstance["createComment"]>[0]);
+    // A reply that passes the tipping challenge and is asked the question. Its exchange stays open.
+    const publishAndWaitForQuestion = async (): Promise<{ reply: Comment; result: Promise<PublishResult> }> => {
+      const reply = await replyWith({ "0": claim });
+      const asked = new Promise<void>((resolve) => reply.once("challenge", () => resolve()));
+      const result = publish(reply);
+      await asked;
+      return { reply, result };
+    };
+    return { claim, replyWith, publishAndWaitForQuestion };
+  };
+
+  it("lets the first reply land when it answers late, and accepts no second reply with its transaction in between or after", async () => {
+    const target = await createQuestionCommunity();
+    const { claim, replyWith, publishAndWaitForQuestion } = await setUp(target);
+    const first = await publishAndWaitForQuestion();
+
+    // While the first reply has not answered, a second one that would pass every challenge is rejected.
+    const rejectedCids: (string | undefined)[] = [];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const second = await replyWith({ "0": claim, "1": "right" });
+      const result = await publish(second);
+      expect(result.success).toBe(false);
+      expect(result.why).toContain("is held for another publication");
+      rejectedCids.push(second.cid);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+
+    // The first reply answers, late, and is stored with the tip.
+    await first.reply.publishChallengeAnswers({ challengeAnswers: { "1": "right" } });
+    const landed = await first.result;
+    expect(landed, landed.why).toMatchObject({ success: true });
+    expect(await readTip(first.reply.cid as string)).toMatchObject({ amount: "1000" });
+
+    // The transaction is now used for good.
+    const after = await replyWith({ "0": claim, "1": "right" });
+    const afterResult = await publish(after);
+    expect(afterResult.success).toBe(false);
+    expect(afterResult.why).toContain("already been used");
+
+    // One payment, one tip record: no other reply was stored.
+    expect([...rejectedCids, after.cid]).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it("holds the transaction until pkc-js closes the unanswered exchange, and frees it then", async () => {
+    const exchangeTtlMs = 6000;
+    const target = await createQuestionCommunity(exchangeTtlMs);
+    const { claim, replyWith, publishAndWaitForQuestion } = await setUp(target);
+    const first = await publishAndWaitForQuestion();
+    const askedAt = Date.now();
+    // The author never answers. Nothing listens for this reply's outcome.
+    first.result.catch(() => undefined);
+
+    // Rejected for the whole time the exchange is open, up to shortly before pkc-js closes it.
+    while (Date.now() - askedAt < exchangeTtlMs - 1500) {
+      const second = await publish(await replyWith({ "0": claim, "1": "right" }));
+      expect(second.success).toBe(false);
+      expect(second.why).toContain("is held for another publication");
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    }
+
+    // Once the exchange is closed the first reply can no longer land, and the payment backs a new reply.
+    let accepted: Comment | undefined;
+    await waitUntil(
+      "the transaction is free again",
+      async () => {
+        const next = await replyWith({ "0": claim, "1": "right" });
+        const result = await publish(next);
+        if (!result.success) {
+          expect(result.why).toContain("is held for another publication");
+          return false;
+        }
+        accepted = next;
+        return true;
+      },
+      30_000
+    );
+    expect(Date.now() - askedAt).toBeGreaterThanOrEqual(exchangeTtlMs - 1500);
+    expect(await readTip((accepted as Comment).cid as string)).toMatchObject({ amount: "1000" });
+
+    // The first reply's late answer goes nowhere: its exchange is gone.
+    await first.reply.publishChallengeAnswers({ challengeAnswers: { "1": "right" } }).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(first.reply.cid).toBeUndefined();
   });
 });
 
