@@ -250,7 +250,7 @@ const createReply = (
     ...(claim ? { challengeRequest: { challengeAnswers: { [String(getChallengeIndex(target))]: JSON.stringify(claim) } } } : {})
   } as Parameters<PKCInstance["createComment"]>[0]);
 
-// "Display verified tips only": the tip is read from the comment update, never from the comment.
+// "Read a tip record": the tip is read from the comment update, never from the comment.
 const readTip = async (cid: string): Promise<Record<string, unknown> | undefined> => {
   const loaded = await pkc.createComment({ cid });
   await loaded.update();

@@ -1,6 +1,8 @@
 # AGENTS Notes
 
-`README.md` is the `tipping/v1` spec. Code follows it: change the README and the code together.
+[BSIP-24](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md) is the `tipping/v1` spec. `README.md` describes how this package applies it, and the code follows the README: change the README and the code together. Where the README and BSIP-24 disagree, BSIP-24 is right.
+
+The rules for clients live in BSIP-24 only. The README's "For UI client developers" section links to them and holds code snippets and what is specific to this package and pkc-js. Do not restate a client rule there: link to its section of BSIP-24.
 
 Reference source files:
 
