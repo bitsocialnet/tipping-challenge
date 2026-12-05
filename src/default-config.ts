@@ -31,9 +31,11 @@ const defaultTokens: TipToken[] = [
 
 // The options of the default setup, as pkc-js takes them: option values are strings, so the token list
 // is JSON text. An owner adds their own fee to each entry, and their RPC URLs, before saving.
-export const defaultOptions: Record<string, string> = {
+// Not annotated as a Record: the type keeps the key, so defaultOptions["tipping/v1/tokens"] is a string
+// and not `string | undefined` for a caller that compiles with noUncheckedIndexedAccess.
+export const defaultOptions = {
   [TIPPING_V1_TOKENS_OPTION]: JSON.stringify(defaultTokens)
-};
+} satisfies Record<string, string>;
 
 // The options a client has to be able to read.
 export const defaultPublicOptions: string[] = [TIPPING_V1_TOKENS_OPTION];

@@ -569,7 +569,7 @@ function getOwedFees(token, amount) {
 }
 ```
 
-Do not send a tip for which one of these amounts is `0n`: the community rejects it.
+Each amount is the least the community accepts. `feeToken` says how a fee is paid: an ERC-20 when it is set, the native coin when it is `undefined`. What a client does with an amount of `0n`, and with a tip below the entry's `minAmount`, is in [Paying](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#paying).
 
 Every transaction ends with the [parent binding](#the-parent-binding), built from the `cid` of the comment being tipped. A wallet's own send screen will not add it, so the client builds and sends the transaction itself, from the wallet it holds for the user:
 
@@ -592,7 +592,7 @@ await walletClient.sendTransaction({
 });
 ```
 
-The [parent binding](#the-parent-binding) section has a test vector for these 65 bytes. A fee to the zero address is paid the same way as the ERC-20 transfer above, with the calldata of `burn(uint256)` in place of `transfer`.
+The [parent binding](#the-parent-binding) section has a test vector for these 65 bytes. An ERC-20 fee to the zero address is sent the same way as the ERC-20 transfer above, with the calldata of `burn(uint256)` in place of `transfer`. A fee in the native coin to the zero address is the native send above.
 
 The claim lists every fee the tip owes:
 
@@ -647,7 +647,7 @@ const reply = await pkc.createComment({
 | A transaction "has already been used for a tip" | Final. The first publication landed |
 | "feeTxHashes has no key for that recipient" | Add the recipient named in the message to `feeTxHashes`, and publish again |
 | The tip "owes a fee of …" | The fee is missing or too small in the transaction the claim gives for it. Send it, in a new transaction that ends with the same suffix, and name that one |
-| "A tip cannot be paid to a fee's recipient", or the tip is "too small" or "below this community's minimum" | Final for that payment. The checks in steps 2 and 3 prevent all three |
+| "A tip cannot be paid to a fee's recipient", or the tip is "too small" or "below this community's minimum" | Final for that payment. A client that follows [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip) and [Paying](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#paying) sends none of the three. `pickRecipientAddress` covers the first. The other two are comparisons the client makes before it pays, with `getOwedFees` and the entry's `minAmount` |
 
 A community rejects a publication whose `timestamp` is more than five minutes from its clock, so the same signed publication can be sent again for five minutes only. After that the client signs a new reply, just before publishing it, and sends the same claim.
 
