@@ -12,20 +12,18 @@ import type {
 import {
   DEFAULT_MIN_CONFIRMATIONS,
   getKeyAddressFromPublicKey,
-  getRequiredFee,
+  getRequiredFees,
   hasParentBinding,
-  isConfigAddress,
   parseMinConfirmations,
   parseTipClaimAnswer,
   parseTipTokens,
   TIPPING_V1_CONTRACT,
-  TIPPING_V1_FEE_RECIPIENT_OPTION,
   TIPPING_V1_MIN_CONFIRMATIONS_OPTION,
   TIPPING_V1_TOKENS_OPTION,
-  tokensHaveFee,
   type TipClaim,
   type TipToken,
-  type VerifiedTip
+  type VerifiedTip,
+  type VerifiedTipFee
 } from "./contract.js";
 import {
   ChainIdMismatchError,
@@ -53,25 +51,17 @@ const optionInputs: NonNullable<ChallengeFileInput["optionInputs"]> = [
     label: "Tokens",
     default: "",
     description:
-      "JSON array of the tokens accepted as tips. Each entry has chainId (the numeric chain ID, e.g. 1 for Ethereum mainnet), type (native, erc20 or erc721), address (not for native), and optionally minAmount and fee. Amounts are strings in the token's smallest unit. Must be listed in publicOptions so clients can offer the right tokens. The key names the tipping/v1 contract rather than this package.",
+      "JSON array of the tokens accepted as tips. Each entry has chainId (the numeric chain ID, e.g. 1 for Ethereum mainnet), type (native, erc20 or erc721), address (not for native), and optionally minAmount and fees. fees is an object from the address of a fee's recipient to its fee, a percent or a flat amount, with at most two recipients. An entry with a percentage fee needs a minAmount. Amounts are strings in the token's smallest unit. Must be listed in publicOptions so clients can offer the right tokens. The key names the tipping/v1 contract rather than this package.",
     placeholder:
-      '[{"chainId":1,"type":"native"},{"chainId":1,"type":"erc20","address":"0x...","minAmount":"1000000","fee":{"percent":"2.5"}}]',
+      '[{"chainId":1,"type":"native"},{"chainId":1,"type":"erc20","address":"0x...","minAmount":"1000000","fees":{"0x...":{"percent":"2.5"}}}]',
     required: true
-  },
-  {
-    option: TIPPING_V1_FEE_RECIPIENT_OPTION,
-    label: "Fee recipient",
-    default: "",
-    description:
-      "The 0x address that receives the community fee. Required, and must be listed in publicOptions, when any token has a fee. Leave out to charge no fee.",
-    placeholder: "0x..."
   },
   {
     option: TIPPING_V1_MIN_CONFIRMATIONS_OPTION,
     label: "Minimum confirmations",
     default: "",
     description:
-      'JSON object mapping a chain ID to the number of confirmations a tip transaction and its fee transaction need on that chain, e.g. {"1":2,"137":64}. A transaction has 1 confirmation once it is in a block. A chain ID left out needs 1. Must be listed in publicOptions when set, so clients know how long to wait before publishing.',
+      'JSON object mapping a chain ID to the number of confirmations a tip transaction and each fee transaction need on that chain, e.g. {"1":2,"137":64}. A transaction has 1 confirmation once it is in a block. A chain ID left out needs 1. Must be listed in publicOptions when set, so clients know how long to wait before publishing.',
     placeholder: '{"1":2}'
   },
   {
@@ -88,39 +78,20 @@ const optionInputs: NonNullable<ChallengeFileInput["optionInputs"]> = [
 
 interface ParsedSettings {
   tokens: TipToken[];
-  feeRecipient: Address | undefined;
   // only the chain IDs the option names
   minConfirmations: Map<number, number>;
   rpcUrls: string | undefined;
 }
-
-const parseFeeRecipient = (feeRecipient: string | undefined, tokens: readonly TipToken[]): Address | undefined => {
-  if (feeRecipient === undefined || feeRecipient === "") {
-    if (tokensHaveFee(tokens)) {
-      throw new Error(
-        `${TIPPING_V1_FEE_RECIPIENT_OPTION} is required because at least one token has a fee: without it there is nowhere to pay the fee`
-      );
-    }
-    return undefined;
-  }
-  if (!isConfigAddress(feeRecipient)) {
-    throw new Error(
-      `${TIPPING_V1_FEE_RECIPIENT_OPTION} must be a 0x address, all lowercase or with a valid checksum, got "${feeRecipient}"`
-    );
-  }
-  return getAddress(feeRecipient);
-};
 
 // The parse shared by validateChallengeSettings and getChallenge, so settings accepted at edit time
 // cannot be read differently at challenge time.
 const parseSettings = (challengeSettings: CommunityChallengeSetting | undefined): ParsedSettings => {
   const options = challengeSettings?.options ?? {};
   const tokens = parseTipTokens(options[TIPPING_V1_TOKENS_OPTION]);
-  const feeRecipient = parseFeeRecipient(options[TIPPING_V1_FEE_RECIPIENT_OPTION], tokens);
   const minConfirmations = parseMinConfirmations(options[TIPPING_V1_MIN_CONFIRMATIONS_OPTION], tokens);
   const rpcUrls = options["rpcUrls"];
   parseRpcUrls(rpcUrls);
-  return { tokens, feeRecipient, minConfirmations, rpcUrls };
+  return { tokens, minConfirmations, rpcUrls };
 };
 
 // Sync and no network, per pkc-js docs/protocol/challenge-authoring.md: it runs on every community start.
@@ -169,7 +140,7 @@ const validateChallengeSettings = ({
     );
   }
 
-  const { tokens, feeRecipient, minConfirmations, rpcUrls } = parseSettings(challengeSettings);
+  const { tokens, minConfirmations, rpcUrls } = parseSettings(challengeSettings);
 
   // A client that cannot read the number publishes as soon as the transaction is mined and is rejected.
   if (minConfirmations.size > 0 && !publicOptions.includes(TIPPING_V1_MIN_CONFIRMATIONS_OPTION)) {
@@ -178,16 +149,26 @@ const validateChallengeSettings = ({
     );
   }
 
-  if (tokensHaveFee(tokens) && !publicOptions.includes(TIPPING_V1_FEE_RECIPIENT_OPTION)) {
-    throw new Error(
-      `${TIPPING_V1_FEE_RECIPIENT_OPTION} must be listed in publicOptions when a token has a fee: clients read it to know where to send the fee`
-    );
-  }
-  if (feeRecipient && !tokensHaveFee(tokens)) {
-    throw new Error(
-      `${TIPPING_V1_FEE_RECIPIENT_OPTION} is set but no token has a fee. Add a fee to a token or remove the option`
-    );
-  }
+  // A tip for which a fee comes to 0 is rejected, and a percentage of a very small tip rounds down to 0.
+  // So an entry whose smallest accepted tip owes a fee of 0 would take payments it can never show.
+  // tipping/v1 only recommends a minAmount here. This check requires it, when settings are saved only: a
+  // list that predates it is still read, and getChallenge rejects the tips that are too small.
+  tokens.forEach((token, index) => {
+    const percentFee = Object.values(token.fees ?? {}).find((fee) => "percent" in fee);
+    if (!percentFee) return;
+    const where = `${TIPPING_V1_TOKENS_OPTION}[${index}]`;
+    if (token.minAmount === undefined) {
+      throw new Error(
+        `${where}.minAmount is required because the entry has a percentage fee: without it a tip can be so small that the fee comes to 0, and such a tip is rejected`
+      );
+    }
+    const zeroFee = getRequiredFees(token, BigInt(token.minAmount)).find((fee) => fee.amount === 0n);
+    if (zeroFee) {
+      throw new Error(
+        `${where}.minAmount is ${token.minAmount}, and the percentage fee to ${zeroFee.recipient} on a tip of that amount comes to 0. Raise minAmount until every percentage fee on it is at least 1`
+      );
+    }
+  });
 
   const { all, byChainId } = parseRpcUrls(rpcUrls);
   for (const url of [...all, ...[...byChainId.values()].flat()]) {
@@ -624,46 +605,77 @@ const getChallenge = async ({
   if (tip.token.type === "erc721") verified.tokenId = tip.value.toString();
   else verified.amount = tip.value.toString();
 
+  // Every transaction the claim is verified with, each once: the tip's, then each one that carries a fee.
   const usedHashes = [claim.txHash];
 
-  // For erc721, tip.value is a token ID, not an amount. Its fee is always flat, so the value is unused.
-  const requiredFee = getRequiredFee(tip.token, tip.token.type === "erc721" ? 0n : tip.value);
-  if (requiredFee) {
-    // parseSettings guarantees a fee recipient whenever a token has a fee.
-    const feeRecipient = settings.feeRecipient as Address;
-    const feeTxHash = claim.feeTxHash ?? claim.txHash;
+  // For erc721, tip.value is a token ID, not an amount. Its fees are always flat, so the value is unused.
+  const requiredFees = getRequiredFees(tip.token, tip.token.type === "erc721" ? 0n : tip.value);
+
+  // A tip and a fee to one address could be told apart only by trusting the community, most of all for
+  // the native coin, where they are two plain sends. So such a tip is never accepted, and the author is
+  // tipped at another wallet.
+  if (requiredFees.some((fee) => sameAddress(fee.recipient, tip.to))) {
+    return reject(
+      `The tip was paid to ${tip.to}, which receives a fee for that token in this community. A tip cannot be paid to a fee's recipient. Tip another proven wallet of the author.`
+    );
+  }
+
+  // A tip owes every fee of its entry. A percentage of a very small tip rounds down to 0, and nothing
+  // could be paid for it, so the tip is rejected rather than accepted without that fee.
+  const zeroFee = requiredFees.find((fee) => fee.amount === 0n);
+  if (zeroFee) {
+    return reject(
+      `The tip is too small: the fee it owes to ${zeroFee.recipient} comes to 0, and every fee of the token must be paid. Send a larger tip.`
+    );
+  }
+
+  const transactions = new Map<string, MinedTransaction>([[claim.txHash, tipTx]]);
+
+  for (const requiredFee of requiredFees) {
+    const recipient = requiredFee.recipient;
+    const feeTokenText = requiredFee.feeToken === undefined ? "the native coin" : `token ${requiredFee.feeToken}`;
+    const owedText = `a fee of ${requiredFee.amount} in ${feeTokenText} to ${recipient}`;
+
+    // A fee is looked for in the transaction the claim gives for its recipient, and nowhere else. There
+    // is no fallback to the tip's transaction.
+    const feeTxHash = claim.feeTxHashes?.[recipient];
+    if (feeTxHash === undefined) {
+      return reject(
+        `This tip owes ${owedText}, and feeTxHashes has no key for that recipient. Add it, with the hash of the transaction that carries the fee. That is txHash itself when the fee is in the tip's transaction.`
+      );
+    }
     const sameTx = feeTxHash === claim.txHash;
 
-    let feeTx = tipTx;
-    if (!sameTx) {
+    let feeTx = transactions.get(feeTxHash);
+    if (!feeTx) {
       const feeTxResult = await readClaimedTransaction(feeTxHash, "fee");
       if ("error" in feeTxResult) return rejectTxResult(feeTxResult);
       feeTx = feeTxResult.tx;
+      transactions.set(feeTxHash, feeTx);
     }
 
     let paid: bigint | undefined;
     if (requiredFee.feeToken === undefined) {
-      // A native fee is the value of a transaction sent straight to the fee recipient. Inside a batched
+      // A native fee is the value of a transaction sent straight to the fee's recipient. Inside a batched
       // transaction the coin moves as an inner call that a standard RPC cannot show, and a native tip's
       // own transaction already spent its value on the recipient, so the fee needs its own transaction.
       if (sameTx) {
         return reject(
-          "This tip owes the community a fee in the native coin, which must be a separate transaction. Send it to the fee recipient and put its hash in feeTxHash."
+          `This tip owes ${owedText}. A fee in the native coin must be a transaction of its own, sent to the fee's recipient, and feeTxHashes must give its hash, not txHash.`
         );
       }
-      if (includesAddress(senders, feeTx.from) && sameAddress(feeTx.to, feeRecipient)) {
-        paid = feeTx.value;
-      }
+      // readClaimedTransaction has checked that a proven wallet of the tipper sent it.
+      if (sameAddress(feeTx.to, recipient)) paid = feeTx.value;
     } else {
       const feeToken = requiredFee.feeToken;
-      // Not the tip's own event: when the fee recipient is also the author being tipped, one transfer
-      // must not count twice.
+      // The first matching event in log order. Not the tip's own event: a fee's recipient can be another
+      // proven wallet of the author being tipped, and one transfer must not count twice.
       const transfer = feeTx.transfers.find(
         (candidate) =>
           candidate.kind === "erc20" &&
           sameAddress(candidate.token, feeToken) &&
           includesAddress(senders, candidate.from) &&
-          sameAddress(candidate.to, feeRecipient) &&
+          sameAddress(candidate.to, recipient) &&
           candidate.value >= requiredFee.amount &&
           !(sameTx && tip.transfer && candidate.logIndex === tip.transfer.logIndex)
       );
@@ -671,18 +683,21 @@ const getChallenge = async ({
     }
 
     if (paid === undefined || paid < requiredFee.amount) {
-      const feeTokenText = requiredFee.feeToken === undefined ? "the native coin" : `token ${requiredFee.feeToken}`;
       return reject(
-        `This tip owes the community a fee of ${requiredFee.amount} in ${feeTokenText}, sent from one of your proven wallets to ${feeRecipient}. ` +
+        `This tip owes ${owedText}, sent from one of your proven wallets. ` +
           (sameTx
-            ? "No such transfer is in the tip transaction. Send it and put its hash in feeTxHash."
-            : "The fee transaction does not contain it.")
+            ? "No such transfer is in the tip transaction. Send it, and give its transaction's hash for that recipient in feeTxHashes."
+            : `Transaction ${feeTxHash}, which feeTxHashes gives for that recipient, does not contain it.`)
       );
     }
 
-    verified.fee = { txHash: feeTxHash, to: feeRecipient, amount: paid.toString() };
-    if (requiredFee.feeToken !== undefined) verified.fee.token = getAddress(requiredFee.feeToken);
-    if (!sameTx) usedHashes.push(feeTxHash);
+    // What was paid, which can be more than what was owed: a client that checks the record against the
+    // chain finds this amount there.
+    const verifiedFee: VerifiedTipFee = { amount: paid.toString(), txHash: feeTxHash };
+    verified.fees ??= {};
+    verified.fees[recipient] =
+      requiredFee.feeToken === undefined ? verifiedFee : { token: getAddress(requiredFee.feeToken), ...verifiedFee };
+    if (!usedHashes.includes(feeTxHash)) usedHashes.push(feeTxHash);
   }
 
   const claimResult = await claimTransactions({

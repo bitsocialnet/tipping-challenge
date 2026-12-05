@@ -64,15 +64,58 @@ const getWalletMessageToSign = (authorKeyAddress: string, walletAddress: string,
 const getSuffix = (parentCid: string): Hex =>
   concatHex(["0xa1616da167", stringToHex("bso-tip"), "0x5820", keccak256(stringToHex(parentCid)), "0x002e02", `0x${"8021".repeat(8)}`]);
 
-// "Send the payment": the fee owed under one token entry.
-const getOwedFee = (token: { fee?: { percent?: string; amount?: string } }, amount: bigint): bigint => {
-  const fee = token.fee;
-  if (!fee) return 0n;
-  if (fee.amount !== undefined) return BigInt(fee.amount);
-  const [whole, fraction = ""] = (fee.percent as string).split(".");
-  const scaled = BigInt(whole + fraction.padEnd(4, "0"));
-  return (amount * scaled) / 1_000_000n;
+interface TokenEntry {
+  chainId: number;
+  type: string;
+  address?: Address;
+  minAmount?: string;
+  fees?: Record<string, { percent?: string; amount?: string; token?: Address }>;
+}
+
+interface OwedFee {
+  recipient: string;
+  amount: bigint;
+  feeToken: Address | undefined;
+}
+
+interface TipClaim {
+  chainId: number;
+  txHash: Hex;
+  feeTxHashes?: Record<string, Hex>;
+}
+
+// "Send the payment": the fees owed under one token entry, one per recipient.
+const getOwedFees = (token: TokenEntry, amount: bigint): OwedFee[] =>
+  Object.entries(token.fees ?? {}).map(([recipient, fee]) => {
+    if (fee.amount !== undefined) {
+      return { recipient, amount: BigInt(fee.amount), feeToken: token.type === "erc721" ? fee.token : token.address };
+    }
+    const [whole, fraction = ""] = (fee.percent as string).split(".");
+    const scaled = BigInt(whole + fraction.padEnd(4, "0"));
+    return { recipient, amount: (amount * scaled) / 1_000_000n, feeToken: token.address };
+  });
+
+// "Send the payment": the claim lists every fee the tip owes.
+const buildTipClaim = (chainId: number, txHash: Hex, fees: OwedFee[], feeTxHashOf: Record<string, Hex>): TipClaim => {
+  if (fees.length === 0) return { chainId, txHash };
+  return { chainId, txHash, feeTxHashes: Object.fromEntries(fees.map((fee) => [fee.recipient, feeTxHashOf[fee.recipient] as Hex])) };
 };
+
+// "Pick the recipient's wallet": never the user's own wallet, never a fee's recipient, `eth` first.
+const pickRecipientAddress = (
+  validEntries: Record<string, { address: string }>,
+  userAddresses: string[],
+  token: TokenEntry
+): string | undefined => {
+  const leftOut = new Set([...userAddresses, ...Object.keys(token.fees ?? {})].map((address) => address.toLowerCase()));
+  const keys = Object.keys(validEntries)
+    .filter((key) => !leftOut.has((validEntries[key] as { address: string }).address.toLowerCase()))
+    .sort();
+  const key = keys.includes("eth") ? "eth" : keys[0];
+  return key === undefined ? undefined : (validEntries[key] as { address: string }).address;
+};
+
+const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
 
 // --- the setup -----------------------------------------------------------------------------------------
 
@@ -88,8 +131,10 @@ let pkc: PKCInstance;
 let community: Community;
 let erc20: Address;
 let erc721: Address;
-let tokens: { chainId: number; type: string; address?: Address; minAmount?: string; fee?: { percent: string } }[];
+let tokens: TokenEntry[];
+// viem gives the address with its checksum. The tip record keys a fee by its recipient in lowercase.
 const feeRecipient = privateKeyToAccount(generatePrivateKey()).address;
+const feeKey = feeRecipient.toLowerCase();
 
 const createPkc = async (): Promise<PKCInstance> => {
   const instance = await PKC({
@@ -113,7 +158,8 @@ const startCommunity = async (target: Community): Promise<void> => {
 // A started community that runs the tipping challenge, set up as "With pkc-js, without RPC" in the README.
 const createTippingCommunity = async (
   features?: Record<string, unknown>,
-  minConfirmations?: Record<string, number>
+  minConfirmations?: Record<string, number>,
+  tokenList: TokenEntry[] = tokens
 ): Promise<Community> => {
   const created = await pkc.createCommunity({});
   await created.edit({
@@ -124,12 +170,11 @@ const createTippingCommunity = async (
         {
           name: CHALLENGE_NAME,
           options: {
-            "tipping/v1/tokens": JSON.stringify(tokens),
-            "tipping/v1/feeRecipient": feeRecipient,
+            "tipping/v1/tokens": JSON.stringify(tokenList),
             ...(minConfirmations ? { "tipping/v1/minConfirmations": JSON.stringify(minConfirmations) } : {}),
             rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
           },
-          publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient", ...(minConfirmations ? ["tipping/v1/minConfirmations"] : [])]
+          publicOptions: ["tipping/v1/tokens", ...(minConfirmations ? ["tipping/v1/minConfirmations"] : [])]
         }
       ]
     }
@@ -192,7 +237,7 @@ const createPost = async (author: Author, target: Community = community): Promis
 const createReply = (
   author: Author,
   parent: Comment,
-  claim?: { chainId: number; txHash: Hex; feeTxHash?: Hex },
+  claim?: TipClaim,
   { target = community }: { target?: Community } = {}
 ): Promise<Comment> =>
   pkc.createComment({
@@ -277,17 +322,69 @@ const sendErc20 = async (from: Author, to: Address, amount: bigint, parentCid: s
     })
   );
 
-// A native coin tip with the fee the community's token entry asks for: the fee first, then the tip.
-const tipNative = async (
-  from: Author,
-  to: Address,
-  amount: bigint,
-  parentCid: string
-): Promise<{ chainId: number; txHash: Hex; feeTxHash: Hex }> => {
-  const feeTxHash = await sendNative(from, feeRecipient, getOwedFee(tokenOfType("native"), amount), parentCid);
-  const txHash = await sendNative(from, to, amount, parentCid);
-  return { chainId: E2E_CHAIN_ID, txHash, feeTxHash };
+const erc20ExtraAbi = [
+  { type: "function", name: "burn", stateMutability: "nonpayable", inputs: [{ name: "amount", type: "uint256" }], outputs: [] },
+  {
+    type: "function",
+    name: "transferMany",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "to", type: "address[]" },
+      { name: "amounts", type: "uint256[]" }
+    ],
+    outputs: []
+  }
+] as const;
+
+// "Pay a fee to the zero address with burn(uint256)": the call's calldata, then the suffix.
+const burnErc20 = async (from: Author, amount: bigint, parentCid: string): Promise<Hex> =>
+  mined(
+    await walletOf(from.account).sendTransaction({
+      to: erc20,
+      data: concatHex([encodeFunctionData({ abi: erc20ExtraAbi, functionName: "burn", args: [amount] }), getSuffix(parentCid)])
+    })
+  );
+
+// One transaction that moves the ERC-20 to several receivers, in the order given: a batch.
+const sendErc20Batch = async (from: Author, transfers: [Address, bigint][], parentCid: string): Promise<Hex> =>
+  mined(
+    await walletOf(from.account).sendTransaction({
+      to: erc20,
+      data: concatHex([
+        encodeFunctionData({
+          abi: erc20ExtraAbi,
+          functionName: "transferMany",
+          args: [transfers.map(([to]) => to), transfers.map(([, amount]) => amount)]
+        }),
+        getSuffix(parentCid)
+      ])
+    })
+  );
+
+// Sends one fee as a transaction of its own, in whatever it is paid in.
+const payFee = async (from: Author, fee: OwedFee, parentCid: string): Promise<Hex> => {
+  if (fee.feeToken === undefined) return sendNative(from, fee.recipient as Address, fee.amount, parentCid);
+  if (fee.recipient === ZERO_ADDRESS) return burnErc20(from, fee.amount, parentCid);
+  return sendErc20(from, fee.recipient as Address, fee.amount, parentCid);
 };
+
+// Every fee of a token entry, each in its own transaction, as "Send the payment" tells a client: the fees
+// first, then the tip.
+const payFees = async (from: Author, fees: OwedFee[], parentCid: string): Promise<Record<string, Hex>> => {
+  const feeTxHashOf: Record<string, Hex> = {};
+  for (const fee of fees) feeTxHashOf[fee.recipient] = await payFee(from, fee, parentCid);
+  return feeTxHashOf;
+};
+
+// A native coin tip with the fees the community's token entry asks for.
+const tipNative = async (from: Author, to: Address, amount: bigint, parentCid: string): Promise<TipClaim> => {
+  const fees = getOwedFees(tokenOfType("native"), amount);
+  const feeTxHashOf = await payFees(from, fees, parentCid);
+  const txHash = await sendNative(from, to, amount, parentCid);
+  return buildTipClaim(E2E_CHAIN_ID, txHash, fees, feeTxHashOf);
+};
+
+const sumOf = (fees: OwedFee[]): bigint => fees.reduce((sum, fee) => sum + fee.amount, 0n);
 
 const tokenOfType = (type: string) => tokens.find((token) => token.type === type) as (typeof tokens)[number];
 
@@ -307,9 +404,11 @@ beforeAll(async () => {
   erc721 = await deploy(compiled.erc721);
 
   tokens = [
-    { chainId: E2E_CHAIN_ID, type: "native", minAmount: "1000", fee: { percent: "2" } },
-    { chainId: E2E_CHAIN_ID, type: "erc20", address: erc20, minAmount: "1000", fee: { percent: "2.5" } },
-    { chainId: E2E_CHAIN_ID, type: "erc721", address: erc721 }
+    { chainId: E2E_CHAIN_ID, type: "native", minAmount: "1000", fees: { [feeRecipient]: { percent: "2" } } },
+    // Two fees: one to the fee recipient, one burned.
+    { chainId: E2E_CHAIN_ID, type: "erc20", address: erc20, minAmount: "1000", fees: { [feeRecipient]: { percent: "2.5" }, [ZERO_ADDRESS]: { percent: "1" } } },
+    // A flat fee in the native coin on an NFT tip.
+    { chainId: E2E_CHAIN_ID, type: "erc721", address: erc721, fees: { [feeRecipient]: { amount: "500" } } }
   ];
 
   // "With pkc-js, without RPC" in the README.
@@ -324,10 +423,10 @@ afterAll(async () => {
 });
 
 describe("the community record", () => {
-  it("publishes the token list and the fee recipient, and keeps the RPC URLs private", () => {
+  it("publishes the token list, with each fee under its recipient, and keeps the RPC URLs private", () => {
     const challenge = (community.challenges ?? [])[getChallengeIndex()] as { publicOptions?: Record<string, string> };
     expect(JSON.parse(challenge.publicOptions?.["tipping/v1/tokens"] as string)).toEqual(tokens);
-    expect(challenge.publicOptions?.["tipping/v1/feeRecipient"]).toBe(feeRecipient);
+    expect(Object.keys(challenge.publicOptions ?? {})).toEqual(["tipping/v1/tokens"]);
     expect(JSON.stringify(community.challenges)).not.toContain(chainRpcUrl);
   });
 
@@ -357,6 +456,28 @@ describe("the community record", () => {
   });
 });
 
+describe("a token list with a percentage fee", () => {
+  // A tip for which a fee comes to 0 is rejected, so the list must not let such a tip in.
+  it("is refused when the entry has no minAmount, or one on which the fee comes to 0", async () => {
+    const current = community.settings?.challenges?.[0] as { options: Record<string, string> };
+    for (const [minAmount, message] of [
+      [undefined, "minAmount is required because the entry has a percentage fee"],
+      ["49", "comes to 0"]
+    ] as const) {
+      const list = [{ chainId: E2E_CHAIN_ID, type: "native", ...(minAmount ? { minAmount } : {}), fees: { [feeRecipient]: { percent: "2" } } }];
+      const edited = { ...current, options: { ...current.options, "tipping/v1/tokens": JSON.stringify(list) } };
+      const error = await community
+        .edit({ settings: { ...community.settings, challenges: [edited] } } as Parameters<Community["edit"]>[0])
+        .then(
+          () => undefined,
+          (e: unknown) => e as { details?: unknown }
+        );
+      expect(JSON.stringify(error?.details)).toContain(message);
+      expect(JSON.parse((community.challenges ?? [])[0]?.publicOptions?.["tipping/v1/tokens"] as string)).toEqual(tokens);
+    }
+  });
+});
+
 describe("a reply without a tip", () => {
   it("is published as usual and carries no tip", async () => {
     const recipient = await createAuthor();
@@ -379,13 +500,14 @@ describe("a verified tip", () => {
     const parentCid = post.cid as string;
 
     const amount = parseEther("1");
-    const fee = getOwedFee(tokenOfType("native"), amount);
+    const fees = getOwedFees(tokenOfType("native"), amount);
+    const fee = (fees[0] as OwedFee).amount;
     const before = await publicClient.getBalance({ address: recipient.account.address });
     // The fee first, then the tip, as the README tells a client.
     const feeTxHash = await sendNative(tipper, feeRecipient, fee, parentCid);
     const txHash = await sendNative(tipper, recipient.account.address, amount, parentCid);
 
-    const reply = await createReply(tipper, post, { chainId: E2E_CHAIN_ID, txHash, feeTxHash });
+    const reply = await createReply(tipper, post, buildTipClaim(E2E_CHAIN_ID, txHash, fees, { [feeRecipient]: feeTxHash }));
     const result = await publish(reply);
     expect(result, result.why).toMatchObject({ success: true });
 
@@ -397,7 +519,7 @@ describe("a verified tip", () => {
       from: tipper.account.address,
       to: recipient.account.address,
       amount: amount.toString(),
-      fee: { txHash: feeTxHash, to: feeRecipient, amount: fee.toString() }
+      fees: { [feeKey]: { amount: fee.toString(), txHash: feeTxHash } }
     });
     // The money really moved: the whole tip reached the recipient, and the fee was paid on top of it.
     expect((await publicClient.getBalance({ address: recipient.account.address })) - before).toBe(amount);
@@ -411,13 +533,17 @@ describe("a verified tip", () => {
     const parentCid = post.cid as string;
 
     const amount = 4_000_000n;
-    const fee = getOwedFee(tokenOfType("erc20"), amount);
-    await fundErc20(tipper.account.address, amount + fee);
+    const fees = getOwedFees(tokenOfType("erc20"), amount);
+    expect(fees.map((fee) => fee.amount)).toEqual([100_000n, 40_000n]);
+    await fundErc20(tipper.account.address, amount + sumOf(fees));
+    const supplyBefore = await erc20BalanceOf(ZERO_ADDRESS);
 
-    const feeTxHash = await sendErc20(tipper, feeRecipient, fee, parentCid);
+    // One fee is a transfer to the fee recipient. The other is burned with burn(uint256), since this token
+    // reverts on a transfer to the zero address.
+    const feeTxHashOf = await payFees(tipper, fees, parentCid);
     const txHash = await sendErc20(tipper, recipient.account.address, amount, parentCid);
 
-    const reply = await createReply(tipper, post, { chainId: E2E_CHAIN_ID, txHash, feeTxHash });
+    const reply = await createReply(tipper, post, buildTipClaim(E2E_CHAIN_ID, txHash, fees, feeTxHashOf));
     const result = await publish(reply);
     expect(result, result.why).toMatchObject({ success: true });
 
@@ -430,12 +556,65 @@ describe("a verified tip", () => {
       from: tipper.account.address,
       to: recipient.account.address,
       amount: amount.toString(),
-      fee: { txHash: feeTxHash, to: feeRecipient, amount: fee.toString(), token: erc20 }
+      fees: {
+        [feeKey]: { token: erc20, amount: "100000", txHash: feeTxHashOf[feeRecipient] },
+        [ZERO_ADDRESS]: { token: erc20, amount: "40000", txHash: feeTxHashOf[ZERO_ADDRESS] }
+      }
     });
-    expect(await publicClient.readContract({ address: erc20, abi: erc20Abi, functionName: "balanceOf", args: [recipient.account.address] })).toBe(amount);
+    expect(await erc20BalanceOf(recipient.account.address)).toBe(amount);
+    expect(await erc20BalanceOf(feeRecipient)).toBeGreaterThanOrEqual(100_000n);
+    // Burned, not parked: nothing arrived at the zero address, and the tipper holds nothing more.
+    expect(await erc20BalanceOf(ZERO_ADDRESS)).toBe(supplyBefore);
+    expect(await erc20BalanceOf(tipper.account.address)).toBe(0n);
   });
 
-  it("shows an ERC-721 tip with its token ID", async () => {
+  // A batch: the tip's transfer first, then both fees, in one transaction. The claim lists each fee with
+  // the tip's own hash, and a claim that leaves a recipient out is rejected, with no fallback to txHash.
+  it("shows an ERC-20 tip that carries both fees in its own transaction, once the claim lists them", async () => {
+    const recipient = await createAuthor();
+    const tipper = await createAuthor();
+    const post = await createPost(recipient);
+    const parentCid = post.cid as string;
+
+    const amount = 2_000_000n;
+    const fees = getOwedFees(tokenOfType("erc20"), amount);
+    await fundErc20(tipper.account.address, amount + sumOf(fees));
+    // This token cannot move to the zero address in a transfer, so the burned fee goes in its own
+    // transaction and the other fee shares the tip's.
+    const [toRecipient, burned] = fees as [OwedFee, OwedFee];
+    const burnTxHash = await burnErc20(tipper, burned.amount, parentCid);
+    const txHash = await sendErc20Batch(
+      tipper,
+      [
+        [recipient.account.address, amount],
+        [feeRecipient, toRecipient.amount]
+      ],
+      parentCid
+    );
+
+    const incomplete = await publish(await createReply(tipper, post, { chainId: E2E_CHAIN_ID, txHash, feeTxHashes: { [ZERO_ADDRESS]: burnTxHash } }));
+    expect(incomplete.success).toBe(false);
+    expect(incomplete.why).toContain("feeTxHashes has no key for that recipient");
+    const none = await publish(await createReply(tipper, post, { chainId: E2E_CHAIN_ID, txHash }));
+    expect(none.success).toBe(false);
+    expect(none.why).toContain("feeTxHashes has no key for that recipient");
+
+    // The same payment, with the key added.
+    const claim = buildTipClaim(E2E_CHAIN_ID, txHash, fees, { [feeRecipient]: txHash, [ZERO_ADDRESS]: burnTxHash });
+    const reply = await createReply(tipper, post, claim);
+    const result = await publish(reply);
+    expect(result, result.why).toMatchObject({ success: true });
+    expect(await readTip(reply.cid as string)).toMatchObject({
+      txHash,
+      amount: amount.toString(),
+      fees: {
+        [feeKey]: { token: erc20, amount: toRecipient.amount.toString(), txHash },
+        [ZERO_ADDRESS]: { token: erc20, amount: burned.amount.toString(), txHash: burnTxHash }
+      }
+    });
+  });
+
+  it("shows an ERC-721 tip with its token ID, and its flat fee in the native coin", async () => {
     const recipient = await createAuthor();
     const tipper = await createAuthor();
     const post = await createPost(recipient);
@@ -459,7 +638,11 @@ describe("a verified tip", () => {
       })
     );
 
-    const reply = await createReply(tipper, post, { chainId: E2E_CHAIN_ID, txHash });
+    const fees = getOwedFees(tokenOfType("erc721"), 0n);
+    expect(fees).toEqual([{ recipient: feeRecipient, amount: 500n, feeToken: undefined }]);
+    const feeTxHashOf = await payFees(tipper, fees, post.cid as string);
+
+    const reply = await createReply(tipper, post, buildTipClaim(E2E_CHAIN_ID, txHash, fees, feeTxHashOf));
     const result = await publish(reply);
     expect(result, result.why).toMatchObject({ success: true });
 
@@ -471,7 +654,8 @@ describe("a verified tip", () => {
       token: erc721,
       from: tipper.account.address,
       to: recipient.account.address,
-      tokenId: tokenId.toString()
+      tokenId: tokenId.toString(),
+      fees: { [feeKey]: { amount: "500", txHash: feeTxHashOf[feeRecipient] } }
     });
   });
 });
@@ -482,11 +666,15 @@ describe("a tip that does not verify", () => {
     const tipper = await createAuthor();
     const post = await createPost(recipient);
 
-    const txHash = await sendNative(tipper, recipient.account.address, parseEther("1"), post.cid as string);
-    const result = await publish(await createReply(tipper, post, { chainId: E2E_CHAIN_ID, txHash }));
+    const amount = parseEther("1");
+    const txHash = await sendNative(tipper, recipient.account.address, amount, post.cid as string);
+    // A fee transaction that pays one unit too little.
+    const fees = getOwedFees(tokenOfType("native"), amount);
+    const short = await sendNative(tipper, feeRecipient, (fees[0] as OwedFee).amount - 1n, post.cid as string);
+    const result = await publish(await createReply(tipper, post, buildTipClaim(E2E_CHAIN_ID, txHash, fees, { [feeRecipient]: short })));
 
     expect(result.success).toBe(false);
-    expect(result.why).toContain("owes the community a fee");
+    expect(result.why).toContain("This tip owes a fee of");
   });
 
   it("rejects a payment made for another comment", async () => {
@@ -513,6 +701,52 @@ describe("a tip that does not verify", () => {
 
     expect(result.success).toBe(false);
     expect(result.why).toContain("not sent by one of your proven wallets");
+  });
+});
+
+describe("an author whose wallet receives a fee", () => {
+  // The community's owner receives the fee at one wallet and proves a second one. A tip paid to the first
+  // is rejected: a tip and a fee to one address could be told apart only by trusting the community. The
+  // README's wallet rule sends a client to the second.
+  it("cannot be tipped at that wallet, and is tipped at another one with every fee paid", async () => {
+    const owner = await createAuthor();
+    const feeWallet = owner.account.address;
+    const second = privateKeyToAccount(generatePrivateKey());
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = await second.signMessage({ message: getWalletMessageToSign(owner.signer.address, second.address, timestamp) });
+    // `eth` is the wallet that receives the fee, so a client that ignored the rule would pay it.
+    owner.wallets = { ...owner.wallets, other: { address: second.address, timestamp, signature: { signature, type: "eip191" } } };
+
+    const entry: TokenEntry = { chainId: E2E_CHAIN_ID, type: "native", minAmount: "1000", fees: { [feeWallet]: { percent: "2" } } };
+    const owned = await createTippingCommunity(undefined, undefined, [entry]);
+    const tipper = await createAuthor();
+    const post = await createPost(owner, owned);
+    const parentCid = post.cid as string;
+    const fees = getOwedFees(entry, 1000n);
+
+    // Tip and fee as two sends to the wallet that receives the fee.
+    const wrongFee = await sendNative(tipper, feeWallet, (fees[0] as OwedFee).amount, parentCid);
+    const wrongTip = await sendNative(tipper, feeWallet, 1000n, parentCid);
+    const wrongReply = await createReply(tipper, post, buildTipClaim(E2E_CHAIN_ID, wrongTip, fees, { [feeWallet]: wrongFee }), { target: owned });
+    const rejected = await publish(wrongReply);
+    expect(rejected.success).toBe(false);
+    expect(rejected.why).toContain("A tip cannot be paid to a fee's recipient");
+    expect(wrongReply.cid).toBeUndefined();
+
+    // What the README's client does: leave out the wallet that receives a fee.
+    const picked = pickRecipientAddress(owner.wallets as Record<string, { address: string }>, [tipper.account.address], entry);
+    expect(picked).toBe(second.address);
+    const feeTxHashOf = await payFees(tipper, fees, parentCid);
+    const txHash = await sendNative(tipper, picked as Address, 1000n, parentCid);
+    const reply = await createReply(tipper, post, buildTipClaim(E2E_CHAIN_ID, txHash, fees, feeTxHashOf), { target: owned });
+    const result = await publish(reply);
+    expect(result, result.why).toMatchObject({ success: true });
+    expect(await readTip(reply.cid as string)).toMatchObject({
+      txHash,
+      to: second.address,
+      amount: "1000",
+      fees: { [feeWallet.toLowerCase()]: { amount: "20", txHash: feeTxHashOf[feeWallet] } }
+    });
   });
 });
 
@@ -553,10 +787,9 @@ describe("a community that hides authors", () => {
     name: CHALLENGE_NAME,
     options: {
       "tipping/v1/tokens": JSON.stringify(tokens),
-      "tipping/v1/feeRecipient": feeRecipient,
       rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
     },
-    publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient"]
+    publicOptions: ["tipping/v1/tokens"]
   });
   const editError = (target: Community, edit: Record<string, unknown>): Promise<{ details?: unknown } | undefined> =>
     target.edit(edit as Parameters<Community["edit"]>[0]).then(
@@ -615,7 +848,9 @@ describe("a community that requires confirmations", () => {
     // What the README's client does: wait for that many confirmations, then publish the same publication.
     await testClient.mine({ blocks: 2 });
     await publicClient.waitForTransactionReceipt({ hash: claim.txHash, confirmations: required, timeout: 0 });
-    await publicClient.waitForTransactionReceipt({ hash: claim.feeTxHash, confirmations: required, timeout: 0 });
+    for (const hash of Object.values(claim.feeTxHashes ?? {})) {
+      await publicClient.waitForTransactionReceipt({ hash, confirmations: required, timeout: 0 });
+    }
     const again = await pkc.createComment({
       raw: { pubsubMessageToPublish: reply.raw.pubsubMessageToPublish },
       signer: tipper.signer,
@@ -643,6 +878,30 @@ describe("a transaction backs one tip only", () => {
     expect(second.why).toContain("already been used");
   });
 
+  it("rejects a second reply that claims the fee transaction of a reply already stored", async () => {
+    const recipient = await createAuthor();
+    const tipper = await createAuthor();
+    const post = await createPost(recipient);
+    const parentCid = post.cid as string;
+
+    const firstClaim = await tipNative(tipper, recipient.account.address, 1000n, parentCid);
+    const firstReply = await createReply(tipper, post, firstClaim);
+    const first = await publish(firstReply);
+    expect(first, first.why).toMatchObject({ success: true });
+    const usedFeeTxHash = (firstClaim.feeTxHashes as Record<string, Hex>)[feeRecipient] as Hex;
+
+    // A new tip of the same amount, which owes the same fee, with the first tip's fee transaction as its own.
+    const txHash = await sendNative(tipper, recipient.account.address, 1000n, parentCid);
+    const secondReply = await createReply(tipper, post, { chainId: E2E_CHAIN_ID, txHash, feeTxHashes: { [feeRecipient]: usedFeeTxHash } });
+    const second = await publish(secondReply);
+    expect(second.success).toBe(false);
+    expect(second.why).toContain(`Transaction ${usedFeeTxHash} has already been used`);
+
+    // Only the first reply has a tip record, and the rejected one was not stored.
+    expect(await readTip(firstReply.cid as string)).toMatchObject({ txHash: firstClaim.txHash, fees: { [feeKey]: { txHash: usedFeeTxHash } } });
+    expect(secondReply.cid).toBeUndefined();
+  });
+
   // A reply that passes the tipping challenge and is still answering another one can still land, so the
   // transaction is held for it. Once its exchange has ended without it landing, the transaction is free at
   // once: the author has paid, and can only publish again as a newly signed reply.
@@ -656,10 +915,9 @@ describe("a transaction backs one tip only", () => {
             name: CHALLENGE_NAME,
             options: {
               "tipping/v1/tokens": JSON.stringify(tokens),
-              "tipping/v1/feeRecipient": feeRecipient,
               rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
             },
-            publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient"]
+            publicOptions: ["tipping/v1/tokens"]
           },
           { name: "question", options: { question: "What is the password?", answer: "right" } }
         ]
@@ -747,9 +1005,10 @@ describe("publishing before the transaction is mined", () => {
       // The fee first, then the tip, without waiting for the fee to be mined in between.
       const parentCid = post.cid as string;
       const wallet = walletOf(tipper.account);
-      const feeTxHash = await wallet.sendTransaction({ to: feeRecipient, value: getOwedFee(tokenOfType("native"), 1000n), data: getSuffix(parentCid) });
+      const fees = getOwedFees(tokenOfType("native"), 1000n);
+      const feeTxHash = await wallet.sendTransaction({ to: feeRecipient, value: (fees[0] as OwedFee).amount, data: getSuffix(parentCid) });
       const txHash = await wallet.sendTransaction({ to: recipient.account.address, value: 1000n, data: getSuffix(parentCid) });
-      const claim = { chainId: E2E_CHAIN_ID, txHash, feeTxHash };
+      const claim = buildTipClaim(E2E_CHAIN_ID, txHash, fees, { [feeRecipient]: feeTxHash });
 
       const reply = await createReply(tipper, post, claim);
       const early = await publish(reply);
@@ -770,12 +1029,16 @@ describe("publishing before the transaction is mined", () => {
       const late = await publish(again);
       expect(late, late.why).toMatchObject({ success: true });
       expect(again.signature?.signature).toBe(reply.signature?.signature);
-      expect(await readTip(again.cid as string)).toMatchObject({ txHash, amount: "1000", fee: { txHash: feeTxHash } });
+      expect(await readTip(again.cid as string)).toMatchObject({ txHash, amount: "1000", fees: { [feeKey]: { txHash: feeTxHash } } });
     } finally {
       await testClient.setAutomine(true);
     }
   });
 });
+
+async function erc20BalanceOf(address: Address): Promise<bigint> {
+  return publicClient.readContract({ address: erc20, abi: erc20Abi, functionName: "balanceOf", args: [address] });
+}
 
 // The test token lets anyone mint, so a tipper is funded by a real mint transaction, not by patching storage.
 async function fundErc20(to: Address, amount: bigint): Promise<void> {

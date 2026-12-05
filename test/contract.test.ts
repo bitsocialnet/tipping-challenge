@@ -5,7 +5,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import {
   getKeyAddressFromPublicKey,
   getParentBindingSuffix,
-  getRequiredFee,
+  getRequiredFees,
   getWalletMessageToSign,
   hasParentBinding,
   PARENT_BINDING_SUFFIX_BYTES,
@@ -20,6 +20,11 @@ import { makeAuthor, signWallet, WALLET_TIMESTAMP } from "./helpers.js";
 // Placeholder contracts, not real tokens.
 const USDC = getAddress("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0001");
 const NFT = "0x2222222222222222222222222222222222222222";
+// A fee's recipient, written with its checksum, and the lowercase form it is keyed by once parsed.
+const OWNER = getAddress("0xcccccccccccccccccccccccccccccccccccc0001");
+const OWNER_KEY = OWNER.toLowerCase();
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+const fees = (fee: unknown, recipient: string = OWNER): Record<string, unknown> => ({ [recipient]: fee });
 
 const tokens = (list: unknown): string => JSON.stringify(list);
 
@@ -50,15 +55,35 @@ describe("parseTipTokens", () => {
   it("accepts the documented example", () => {
     const parsed = parseTipTokens(
       tokens([
-        { chainId: 1, type: "native", minAmount: "1000000000000000", fee: { percent: "2" } },
-        { chainId: 1, type: "erc20", address: USDC, minAmount: "1000000", fee: { percent: "2.5" } },
-        { chainId: 1, type: "erc20", address: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0002", fee: { amount: "500000000000000000" } },
-        { chainId: 1, type: "erc721", address: NFT, fee: { amount: "1000000", token: USDC } },
-        { chainId: 1, type: "erc721", address: "0x3333333333333333333333333333333333333333" }
+        { chainId: 1, type: "native", minAmount: "1000000000000000", fees: fees({ percent: "2.5" }) },
+        {
+          chainId: 1,
+          type: "erc20",
+          address: USDC,
+          minAmount: "1000000",
+          fees: { [OWNER]: { percent: "2.5" }, [ZERO_ADDRESS]: { percent: "2.5" } }
+        },
+        { chainId: 1, type: "erc20", address: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0002", fees: fees({ amount: "500000000000000000" }) },
+        { chainId: 1, type: "erc721", address: NFT, fees: fees({ amount: "1000000", token: USDC }) },
+        { chainId: 1, type: "erc721", address: "0x3333333333333333333333333333333333333333", fees: fees({ amount: "100000000000000" }) },
+        { chainId: 8453, type: "native" }
       ])
     );
-    expect(parsed).toHaveLength(5);
-    expect(parsed[3]).toEqual({ chainId: 1, type: "erc721", address: NFT, fee: { amount: "1000000", token: USDC } });
+    expect(parsed).toHaveLength(6);
+    // The recipients are keyed in lowercase, in the order they were written.
+    expect(parsed[1]?.fees).toEqual({ [OWNER_KEY]: { percent: "2.5" }, [ZERO_ADDRESS]: { percent: "2.5" } });
+    expect(Object.keys(parsed[1]?.fees ?? {})).toEqual([OWNER_KEY, ZERO_ADDRESS]);
+    expect(parsed[3]).toEqual({ chainId: 1, type: "erc721", address: NFT, fees: { [OWNER_KEY]: { amount: "1000000", token: USDC } } });
+    // A flat fee on an NFT with no token is paid in the native coin.
+    expect(parsed[4]?.fees).toEqual({ [OWNER_KEY]: { amount: "100000000000000" } });
+  });
+
+  it("accepts a fee recipient in lowercase or with its checksum", () => {
+    for (const recipient of [OWNER, OWNER_KEY]) {
+      expect(parseTipTokens(tokens([{ chainId: 1, type: "native", fees: fees({ amount: "1" }, recipient) }]))[0]?.fees).toEqual({
+        [OWNER_KEY]: { amount: "1" }
+      });
+    }
   });
 
   it.each<[string, string | undefined, RegExp]>([
@@ -86,25 +111,51 @@ describe("parseTipTokens", () => {
     ],
     [
       "flat erc721 fee with a mistyped mixed-case token",
-      tokens([{ chainId: 1, type: "erc721", address: NFT, fee: { amount: "1", token: "0xAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }]),
+      tokens([{ chainId: 1, type: "erc721", address: NFT, fees: fees({ amount: "1", token: "0xAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }) }]),
       /valid checksum/
     ],
     ["minAmount as number", tokens([{ chainId: 1, type: "native", minAmount: 5 }]), /minAmount must be a string/],
     ["minAmount zero", tokens([{ chainId: 1, type: "native", minAmount: "0" }]), /greater than 0/],
     ["minAmount decimal", tokens([{ chainId: 1, type: "native", minAmount: "1.5" }]), /unsigned integer/],
     ["minAmount on erc721", tokens([{ chainId: 1, type: "erc721", address: NFT, minAmount: "1" }]), /not possible for an erc721/],
-    ["fee not an object", tokens([{ chainId: 1, type: "native", fee: "2" }]), /fee must be an object/],
-    ["fee with both kinds", tokens([{ chainId: 1, type: "native", fee: { percent: "1", amount: "1" } }]), /exactly one of/],
-    ["fee with neither kind", tokens([{ chainId: 1, type: "native", fee: {} }]), /exactly one of/],
-    ["fee with unknown key", tokens([{ chainId: 1, type: "native", fee: { bps: "1" } }]), /unknown key "bps"/],
-    ["percent zero", tokens([{ chainId: 1, type: "native", fee: { percent: "0" } }]), /greater than 0/],
-    ["percent above 100", tokens([{ chainId: 1, type: "native", fee: { percent: "100.0001" } }]), /must not exceed 100/],
-    ["percent with too many decimals", tokens([{ chainId: 1, type: "native", fee: { percent: "1.00001" } }]), /at most 4 decimal places/],
-    ["percent on erc721", tokens([{ chainId: 1, type: "erc721", address: NFT, fee: { percent: "1" } }]), /cannot be split/],
-    ["percent with token", tokens([{ chainId: 1, type: "erc20", address: USDC, fee: { percent: "1", token: USDC } }]), /only for a flat erc721 fee/],
-    ["flat erc721 fee without token", tokens([{ chainId: 1, type: "erc721", address: NFT, fee: { amount: "1" } }]), /fee.token is required/],
-    ["flat erc20 fee with token", tokens([{ chainId: 1, type: "erc20", address: USDC, fee: { amount: "1", token: USDC } }]), /only for an erc721 token/],
-    ["flat fee zero", tokens([{ chainId: 1, type: "native", fee: { amount: "0" } }]), /greater than 0/],
+    ["the fee member of the earlier format", tokens([{ chainId: 1, type: "native", fee: { percent: "2" } }]), /unknown key "fee"/],
+    ["fees not an object", tokens([{ chainId: 1, type: "native", fees: "2" }]), /fees must be an object/],
+    ["fees as an array", tokens([{ chainId: 1, type: "native", fees: [{ percent: "2" }] }]), /fees must be an object/],
+    ["fees with no member", tokens([{ chainId: 1, type: "native", fees: {} }]), /has no member/],
+    [
+      "three fees",
+      tokens([
+        {
+          chainId: 1,
+          type: "native",
+          fees: { [OWNER]: { amount: "1" }, [ZERO_ADDRESS]: { amount: "1" }, "0x000000000000000000000000000000000000dead": { amount: "1" } }
+        }
+      ]),
+      /has 3 fees, the maximum is 2/
+    ],
+    ["a fee recipient that is a name", tokens([{ chainId: 1, type: "native", fees: fees({ amount: "1" }, "owner.eth") }]), /not a fee recipient's address/],
+    [
+      "a mixed-case fee recipient whose checksum is wrong",
+      tokens([{ chainId: 1, type: "native", fees: fees({ amount: "1" }, "0xAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") }]),
+      /valid checksum/
+    ],
+    [
+      "one fee recipient twice, in two letter cases",
+      `[{"chainId":1,"type":"native","fees":{"${OWNER}":{"amount":"1"},"${OWNER_KEY}":{"amount":"2"}}}]`,
+      /names the recipient .* twice/
+    ],
+    ["a fee that is not an object", tokens([{ chainId: 1, type: "native", fees: fees("2") }]), /must be an object/],
+    ["fee with both kinds", tokens([{ chainId: 1, type: "native", fees: fees({ percent: "1", amount: "1" }) }]), /exactly one of/],
+    ["fee with neither kind", tokens([{ chainId: 1, type: "native", fees: fees({}) }]), /exactly one of/],
+    ["fee with unknown key", tokens([{ chainId: 1, type: "native", fees: fees({ bps: "1" }) }]), /unknown key "bps"/],
+    ["percent zero", tokens([{ chainId: 1, type: "native", fees: fees({ percent: "0" }) }]), /greater than 0/],
+    ["percent above 100", tokens([{ chainId: 1, type: "native", fees: fees({ percent: "100.0001" }) }]), /must not exceed 100/],
+    ["percent with too many decimals", tokens([{ chainId: 1, type: "native", fees: fees({ percent: "1.00001" }) }]), /at most 4 decimal places/],
+    ["percent on erc721", tokens([{ chainId: 1, type: "erc721", address: NFT, fees: fees({ percent: "1" }) }]), /cannot be split/],
+    ["percent with token", tokens([{ chainId: 1, type: "erc20", address: USDC, fees: fees({ percent: "1", token: USDC }) }]), /only for a flat erc721 fee/],
+    ["flat native fee with token", tokens([{ chainId: 1, type: "native", fees: fees({ amount: "1", token: USDC }) }]), /only for an erc721 token/],
+    ["flat erc20 fee with token", tokens([{ chainId: 1, type: "erc20", address: USDC, fees: fees({ amount: "1", token: USDC }) }]), /only for an erc721 token/],
+    ["flat fee zero", tokens([{ chainId: 1, type: "native", fees: fees({ amount: "0" }) }]), /greater than 0/],
     [
       "duplicate token, different casing",
       tokens([
@@ -182,57 +233,84 @@ describe("parseMinConfirmations", () => {
   });
 });
 
-describe("getRequiredFee", () => {
-  const erc20 = (fee: TipToken["fee"]): TipToken => ({ chainId: 1, type: "erc20", address: USDC, ...(fee ? { fee } : {}) });
+describe("getRequiredFees", () => {
+  const erc20 = (tokenFees?: TipToken["fees"]): TipToken => ({ chainId: 1, type: "erc20", address: USDC, ...(tokenFees ? { fees: tokenFees } : {}) });
+  const one = (fee: NonNullable<TipToken["fees"]>[string]): TipToken => erc20({ [OWNER_KEY]: fee });
 
-  it("owes nothing without a fee", () => {
-    expect(getRequiredFee(erc20(undefined), 1000n)).toBeUndefined();
+  it("owes nothing without fees", () => {
+    expect(getRequiredFees(erc20(), 1000n)).toEqual([]);
   });
 
   it("computes a percentage in the tipped token", () => {
-    expect(getRequiredFee(erc20({ percent: "2.5" }), 1_000_000n)).toEqual({ amount: 25_000n, feeToken: USDC });
+    expect(getRequiredFees(one({ percent: "2.5" }), 1_000_000n)).toEqual([{ recipient: OWNER_KEY, amount: 25_000n, feeToken: USDC }]);
   });
 
   it("rounds a percentage down", () => {
-    expect(getRequiredFee(erc20({ percent: "2.5" }), 199n)).toEqual({ amount: 4n, feeToken: USDC });
+    expect(getRequiredFees(one({ percent: "2.5" }), 199n)).toEqual([{ recipient: OWNER_KEY, amount: 4n, feeToken: USDC }]);
   });
 
-  it("owes nothing when the percentage rounds down to zero", () => {
-    expect(getRequiredFee(erc20({ percent: "1" }), 99n)).toBeUndefined();
+  // The fee is still returned: a tip owes every fee of its entry, and the challenge rejects a tip for
+  // which one comes to 0.
+  it("returns a fee of 0 when the percentage rounds down to zero", () => {
+    expect(getRequiredFees(one({ percent: "1" }), 99n)).toEqual([{ recipient: OWNER_KEY, amount: 0n, feeToken: USDC }]);
+    expect(getRequiredFees(one({ percent: "2.5" }), 39n)[0]?.amount).toBe(0n);
+    expect(getRequiredFees(one({ percent: "2.5" }), 40n)[0]?.amount).toBe(1n);
   });
 
   it("handles the smallest percentage and 100", () => {
-    expect(getRequiredFee(erc20({ percent: "0.0001" }), 1_000_000n)).toEqual({ amount: 1n, feeToken: USDC });
-    expect(getRequiredFee(erc20({ percent: "100" }), 7n)).toEqual({ amount: 7n, feeToken: USDC });
+    expect(getRequiredFees(one({ percent: "0.0001" }), 1_000_000n)[0]?.amount).toBe(1n);
+    expect(getRequiredFees(one({ percent: "100" }), 7n)[0]?.amount).toBe(7n);
+  });
+
+  it("computes each of two fees from the tip alone, in the order the entry lists them", () => {
+    const token = erc20({ [OWNER_KEY]: { percent: "2.5" }, [ZERO_ADDRESS]: { percent: "1" } });
+    expect(getRequiredFees(token, 1_000_000n)).toEqual([
+      { recipient: OWNER_KEY, amount: 25_000n, feeToken: USDC },
+      { recipient: ZERO_ADDRESS, amount: 10_000n, feeToken: USDC }
+    ]);
   });
 
   it("pays a native fee in the native coin", () => {
-    expect(getRequiredFee({ chainId: 1, type: "native", fee: { percent: "2" } }, 1000n)).toEqual({
-      amount: 20n,
-      feeToken: undefined
-    });
+    expect(getRequiredFees({ chainId: 1, type: "native", fees: { [OWNER_KEY]: { percent: "2" } } }, 1000n)).toEqual([
+      { recipient: OWNER_KEY, amount: 20n, feeToken: undefined }
+    ]);
   });
 
   it("charges a flat fee in the tipped token", () => {
-    expect(getRequiredFee(erc20({ amount: "500" }), 1n)).toEqual({ amount: 500n, feeToken: USDC });
+    expect(getRequiredFees(one({ amount: "500" }), 1n)).toEqual([{ recipient: OWNER_KEY, amount: 500n, feeToken: USDC }]);
   });
 
-  it("charges an erc721 flat fee in the named token", () => {
-    expect(
-      getRequiredFee({ chainId: 1, type: "erc721", address: NFT, fee: { amount: "1000000", token: USDC } }, 0n)
-    ).toEqual({ amount: 1_000_000n, feeToken: USDC });
+  it("charges an erc721 flat fee in the named token, or in the native coin when none is named", () => {
+    const nft = (fee: NonNullable<TipToken["fees"]>[string]): TipToken => ({ chainId: 1, type: "erc721", address: NFT, fees: { [OWNER_KEY]: fee } });
+    expect(getRequiredFees(nft({ amount: "1000000", token: USDC }), 0n)).toEqual([{ recipient: OWNER_KEY, amount: 1_000_000n, feeToken: USDC }]);
+    expect(getRequiredFees(nft({ amount: "500" }), 0n)).toEqual([{ recipient: OWNER_KEY, amount: 500n, feeToken: undefined }]);
   });
 });
 
 describe("parseTipClaim", () => {
   const hash = `0x${"ab".repeat(32)}`;
+  const otherHash = `0x${"cd".repeat(32)}`;
+  const upper = (value: string): string => `0x${value.slice(2).toUpperCase()}`;
 
-  it("accepts a claim and lowercases the hashes", () => {
-    expect(parseTipClaim({ chainId: 1, txHash: hash.toUpperCase().replace("0X", "0x"), feeTxHash: hash })).toEqual({
+  it("accepts a claim with no feeTxHashes", () => {
+    expect(parseTipClaim({ chainId: 1, txHash: hash })).toEqual({ chainId: 1, txHash: hash });
+  });
+
+  it("brings the hashes and the fee recipients to lowercase", () => {
+    expect(parseTipClaim({ chainId: 1, txHash: upper(hash), feeTxHashes: { [OWNER]: upper(otherHash) } })).toEqual({
       chainId: 1,
       txHash: hash,
-      feeTxHash: hash
+      feeTxHashes: { [OWNER_KEY]: otherHash }
     });
+  });
+
+  it("accepts txHash as a fee's transaction, the same transaction for two recipients, and an empty object", () => {
+    expect(parseTipClaim({ chainId: 1, txHash: hash, feeTxHashes: { [OWNER]: hash } }).feeTxHashes).toEqual({ [OWNER_KEY]: hash });
+    expect(parseTipClaim({ chainId: 1, txHash: hash, feeTxHashes: { [OWNER]: otherHash, [ZERO_ADDRESS]: otherHash } }).feeTxHashes).toEqual({
+      [OWNER_KEY]: otherHash,
+      [ZERO_ADDRESS]: otherHash
+    });
+    expect(parseTipClaim({ chainId: 1, txHash: hash, feeTxHashes: {} }).feeTxHashes).toEqual({});
   });
 
   it.each<[string, unknown, RegExp]>([
@@ -242,8 +320,29 @@ describe("parseTipClaim", () => {
     ["a chainTicker in place of a chainId", { chainTicker: "eth", txHash: hash }, /uses chainTicker/],
     ["a chainId as a string", { chainId: "1", txHash: hash }, /tip.chainId must be a positive integer/],
     ["a chainId of zero", { chainId: 0, txHash: hash }, /tip.chainId must be a positive integer/],
+    ["a chainId above 2^53 - 1", { chainId: 2 ** 53, txHash: hash }, /tip.chainId must be a positive integer/],
     ["a short hash", { chainId: 1, txHash: "0xabc" }, /tip.txHash/],
-    ["a bad fee hash", { chainId: 1, txHash: hash, feeTxHash: "nope" }, /feeTxHash/],
+    ["the feeTxHash member of the earlier format", { chainId: 1, txHash: hash, feeTxHash: hash }, /unknown key "feeTxHash"/],
+    ["feeTxHashes as an array", { chainId: 1, txHash: hash, feeTxHashes: [hash] }, /feeTxHashes must be an object/],
+    ["feeTxHashes as null", { chainId: 1, txHash: hash, feeTxHashes: null }, /feeTxHashes must be an object/],
+    ["a fee hash that is null", { chainId: 1, txHash: hash, feeTxHashes: { [OWNER]: null } }, /must be a transaction hash/],
+    ["a bad fee hash", { chainId: 1, txHash: hash, feeTxHashes: { [OWNER]: "nope" } }, /must be a transaction hash/],
+    ["a fee recipient that is not an address", { chainId: 1, txHash: hash, feeTxHashes: { owner: hash } }, /not an address/],
+    [
+      "a mixed-case fee recipient whose checksum is wrong",
+      { chainId: 1, txHash: hash, feeTxHashes: { "0xAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": hash } },
+      /valid checksum/
+    ],
+    [
+      "one fee recipient twice, in two letter cases",
+      { chainId: 1, txHash: hash, feeTxHashes: { [OWNER]: hash, [OWNER_KEY]: hash } },
+      /names the recipient .* twice/
+    ],
+    [
+      "three fee transactions",
+      { chainId: 1, txHash: hash, feeTxHashes: { [OWNER]: hash, [ZERO_ADDRESS]: hash, "0x000000000000000000000000000000000000dead": hash } },
+      /has 3 members, the maximum is 2/
+    ],
     ["fields that imitate the verified result", { chainId: 1, txHash: hash, amount: "1000000" }, /unknown key "amount"/]
   ])("rejects %s", (_name, value, message) => {
     expect(() => parseTipClaim(value)).toThrow(message);
