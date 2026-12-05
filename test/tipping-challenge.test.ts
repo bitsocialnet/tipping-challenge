@@ -29,7 +29,10 @@ const USDC: Address = getAddress("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0001");
 const DAI: Address = getAddress("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0002");
 const NFT: Address = "0x2222222222222222222222222222222222222222";
 const UNLISTED: Address = "0x4444444444444444444444444444444444444444";
-const FEE_RECIPIENT: Address = "0x1111111111111111111111111111111111111111";
+// Written with its checksum, so it differs from the lowercase form the challenge keys a record by.
+const FEE_RECIPIENT: Address = getAddress("0xcccccccccccccccccccccccccccccccccccc0001");
+const FEE_KEY = FEE_RECIPIENT.toLowerCase();
+const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
 // Example strings, not comments that exist.
 const OTHER_PARENT_CID = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG";
 
@@ -332,7 +335,7 @@ describe("which wallet entries count", () => {
   });
 
   it("accepts a fee paid from another of the tipper's valid entries, and not from an unproven address", async () => {
-    const settings = buildSettings({ tokens: [{ ...usdc, fee: { percent: "10" } }], feeRecipient: FEE_RECIPIENT });
+    const settings = buildSettings({ tokens: [{ ...usdc, fees: { [FEE_RECIPIENT]: { percent: "10" } } }] });
     const second = makeAuthor(41).wallet;
     const secondEntry = {
       address: second.address,
@@ -348,12 +351,14 @@ describe("which wallet entries count", () => {
       chain.add(newTxHash(), { from: payer, to: USDC, logs: [erc20Transfer(USDC, payer, FEE_RECIPIENT, 100n)] });
 
     const paid = await makeRequest(tipper, {
-      tip: { chainId: 1, txHash: usdcTip(1000n), feeTxHash: feeFrom(second.address) },
+      tip: { chainId: 1, txHash: usdcTip(1000n), feeTxHashes: { [FEE_RECIPIENT]: feeFrom(second.address) } },
       wallets: { eth: await signWallet(tipper), second: secondEntry }
     });
-    expect(await run(paid, settings)).toMatchObject({ success: true, commentUpdate: { tip: { fee: { amount: "100" } } } });
+    expect(await run(paid, settings)).toMatchObject({ success: true, commentUpdate: { tip: { fees: { [FEE_KEY]: { amount: "100" } } } } });
 
-    const unpaid = await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip(1000n), feeTxHash: feeFrom(second.address) } });
+    const unpaid = await makeRequest(tipper, {
+      tip: { chainId: 1, txHash: usdcTip(1000n), feeTxHashes: { [FEE_RECIPIENT]: feeFrom(second.address) } }
+    });
     expectFailure(await run(unpaid, settings), /fee transaction was not sent by one of your proven wallets/);
   });
 });
@@ -479,8 +484,8 @@ describe("the transaction", () => {
 });
 
 describe("minimum confirmations", () => {
-  const settingsWith = (minConfirmations: Record<string, number>, feeRecipient?: string, tokens: TipToken[] = allTokens) =>
-    buildSettings({ tokens, minConfirmations, ...(feeRecipient ? { feeRecipient } : {}) });
+  const settingsWith = (minConfirmations: Record<string, number>, tokens: TipToken[] = allTokens) =>
+    buildSettings({ tokens, minConfirmations });
 
   it("needs only a mined transaction, and does not read the latest block, when the option is absent", async () => {
     const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip() } });
@@ -519,12 +524,12 @@ describe("minimum confirmations", () => {
   });
 
   it("asks the fee transaction for the same number", async () => {
-    const tokens: TipToken[] = [{ ...usdc, fee: { percent: "2.5" } }];
-    const settings = settingsWith({ "1": 2 }, FEE_RECIPIENT, tokens);
+    const tokens: TipToken[] = [{ ...usdc, fees: { [FEE_RECIPIENT]: { percent: "2.5" } } }];
+    const settings = settingsWith({ "1": 2 }, tokens);
     const tipHash = usdcTip(1_000_000n);
     // Mined one block after the tip: the tip has 2 confirmations, the fee 1.
     const feeHash = chain.add(newTxHash(), { from, to: USDC, logs: [erc20Transfer(USDC, from, FEE_RECIPIENT, 25_000n)] });
-    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash, feeTxHash: feeHash } });
+    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash, feeTxHashes: { [FEE_RECIPIENT]: feeHash } } });
 
     expectFailure(await run(request, settings), /fee transaction has 1 of the 2 confirmations/);
     chain.mine(1);
@@ -533,7 +538,7 @@ describe("minimum confirmations", () => {
 
   it("applies each chain ID's own number", async () => {
     const tokens: TipToken[] = [native, { chainId: 8453, type: "native" }];
-    const settings = settingsWith({ "8453": 5 }, undefined, tokens);
+    const settings = settingsWith({ "8453": 5 }, tokens);
     const onMainnet = chain.add(newTxHash(), { from, to, value: 10n });
     const onBase = chain.add(newTxHash(), { from, to, value: 10n });
 
@@ -771,16 +776,23 @@ describe("minimum amount", () => {
   });
 });
 
-describe("community fee", () => {
-  const percentSettings = buildSettings({ tokens: [{ ...usdc, fee: { percent: "2.5" } }], feeRecipient: FEE_RECIPIENT });
-
-  it("accepts a percentage fee batched into the tip's transaction", async () => {
-    const hash = chain.add(newTxHash(), {
+describe("fees", () => {
+  const percentSettings = buildSettings({ tokens: [{ ...usdc, fees: { [FEE_RECIPIENT]: { percent: "2.5" } } }] });
+  // A claim that gives one transaction for the fee to FEE_RECIPIENT.
+  const claimWithFee = (txHash: string, feeTxHash: string, recipient: string = FEE_RECIPIENT) =>
+    makeRequest(tipper, { tip: { chainId: 1, txHash, feeTxHashes: { [recipient]: feeTxHash } } });
+  const batchedTip = (tipAmount: bigint, feeAmount: bigint): string =>
+    chain.add(newTxHash(), {
       from,
       to: from,
-      logs: [erc20Transfer(USDC, from, to, 1_000_000n), erc20Transfer(USDC, from, FEE_RECIPIENT, 25_000n)]
+      logs: [erc20Transfer(USDC, from, to, tipAmount), erc20Transfer(USDC, from, FEE_RECIPIENT, feeAmount)]
     });
-    const result = await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), percentSettings);
+  const feesOf = (result: ChallengeResultInput): unknown =>
+    (result as unknown as { commentUpdate: { tip: { fees?: unknown } } }).commentUpdate.tip.fees;
+
+  it("accepts a percentage fee batched into the tip's transaction, listed with txHash as its value", async () => {
+    const hash = batchedTip(1_000_000n, 25_000n);
+    const result = await run(await claimWithFee(hash, hash), percentSettings);
     expect(result).toEqual({
       success: true,
       commentUpdate: {
@@ -793,84 +805,77 @@ describe("community fee", () => {
           from,
           to,
           amount: "1000000",
-          fee: { txHash: hash, to: FEE_RECIPIENT, amount: "25000", token: USDC }
+          fees: { [FEE_KEY]: { token: USDC, amount: "25000", txHash: hash } }
         }
       }
     });
+    // The record's key is the recipient in lowercase, whatever form the settings wrote it in.
+    expect(FEE_KEY).not.toBe(FEE_RECIPIENT);
   });
 
-  it("accepts a percentage fee in a separate transaction", async () => {
+  it("rejects a fee in the tip's transaction whose recipient is left out of feeTxHashes: there is no fallback to txHash", async () => {
+    const hash = batchedTip(1_000_000n, 25_000n);
+    const result = await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), percentSettings);
+    expectFailure(result, /feeTxHashes has no key for that recipient/);
+    expect((result as { error: string }).error).toContain(FEE_KEY);
+    expectFailure(
+      await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash, feeTxHashes: {} } }), percentSettings),
+      /feeTxHashes has no key for that recipient/
+    );
+    // The same payment passes once the key is there.
+    expect(await run(await claimWithFee(hash, hash), percentSettings)).toMatchObject({ success: true });
+  });
+
+  it("accepts a fee in a separate transaction, and records what was paid, not what was owed", async () => {
     const tipHash = usdcTip(1_000_000n);
-    const feeHash = chain.add(newTxHash(), {
-      from,
-      to: USDC,
-      logs: [erc20Transfer(USDC, from, FEE_RECIPIENT, 30_000n)]
-    });
-    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash, feeTxHash: feeHash } });
-    const result = await run(request, percentSettings);
-    expect(result).toMatchObject({
-      success: true,
-      commentUpdate: { tip: { amount: "1000000", fee: { txHash: feeHash, amount: "30000", token: USDC } } }
-    });
+    const feeHash = chain.add(newTxHash(), { from, to: USDC, logs: [erc20Transfer(USDC, from, FEE_RECIPIENT, 30_000n)] });
+    const result = await run(await claimWithFee(tipHash, feeHash), percentSettings);
+    expect(result).toMatchObject({ success: true, commentUpdate: { tip: { amount: "1000000" } } });
+    expect(feesOf(result)).toEqual({ [FEE_KEY]: { token: USDC, amount: "30000", txHash: feeHash } });
   });
 
-  // The community's owner is tipped on their own comment: the fee recipient is also a proven wallet of the
-  // author being tipped, so the tip and the fee are two transfers between the same pair of addresses.
-  describe("when the fee recipient is the author being tipped", () => {
-    const ownerSettings = buildSettings({ tokens: [{ ...usdc, fee: { percent: "2.5" } }], feeRecipient: to });
-    const batch = (amounts: bigint[]): string =>
-      chain.add(newTxHash(), { from, to: from, logs: amounts.map((amount) => erc20Transfer(USDC, from, to, amount)) });
+  it("matches a recipient written in one letter case in the settings and another in the claim", async () => {
+    const lowerSettings = buildSettings({ tokens: [{ ...usdc, fees: { [FEE_KEY]: { percent: "2.5" } } }] });
+    const first = batchedTip(1_000_000n, 25_000n);
+    expect(await run(await claimWithFee(first, first, FEE_KEY), percentSettings)).toMatchObject({ success: true });
+    const second = batchedTip(1_000_000n, 25_000n);
+    expect(await run(await claimWithFee(second, second, FEE_RECIPIENT), lowerSettings)).toMatchObject({ success: true });
+  });
 
-    it("records the tip and the fee of a batch that puts the tip first", async () => {
-      const hash = batch([1_000_000n, 25_000n]);
-      const result = await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), ownerSettings);
-      expect(result).toMatchObject({
-        success: true,
-        commentUpdate: { tip: { amount: "1000000", fee: { txHash: hash, to, amount: "25000" } } }
-      });
+  it("rejects a claim that names one recipient twice, in two letter cases", async () => {
+    const hash = batchedTip(1_000_000n, 25_000n);
+    const request = await makeRequest(tipper, {
+      rawAnswer: `{"chainId":1,"txHash":"${hash}","feeTxHashes":{"${FEE_RECIPIENT}":"${hash}","${FEE_KEY}":"${hash}"}}`
     });
+    expectFailure(await run(request, percentSettings), /names the recipient .* twice/);
+  });
 
-    // The order is the rule: the first transfer is the tip. Nothing in the transaction says which one the
-    // client meant, so a batch built the other way round is read as a small tip with a large fee.
-    it("reads a batch that puts the fee first as a tip of the fee's amount", async () => {
-      const hash = batch([25_000n, 1_000_000n]);
-      const result = await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), ownerSettings);
-      expect(result).toMatchObject({
-        success: true,
-        commentUpdate: { tip: { amount: "25000", fee: { txHash: hash, to, amount: "1000000" } } }
-      });
+  it("ignores a feeTxHashes key that is not a fee's recipient: it is not read and not marked as used", async () => {
+    // Not on the fake chain at all, so reading it would reject the claim as not mined.
+    const unrelated = newTxHash();
+    const withNoFee = await makeRequest(tipper, {
+      tip: { chainId: 1, txHash: usdcTip(), feeTxHashes: { [stranger.wallet.address]: unrelated } }
     });
+    const result = await run(withNoFee);
+    expect(result).toMatchObject({ success: true });
+    expect(feesOf(result)).toBeUndefined();
 
-    it("rejects a batch that puts the fee first when the fee is below the token's minimum", async () => {
-      const settings = buildSettings({
-        tokens: [{ ...usdc, minAmount: "100000", fee: { percent: "2.5" } }],
-        feeRecipient: to
-      });
-      const hash = batch([25_000n, 1_000_000n]);
-      expectFailure(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), settings), /below this community's minimum/);
+    const hash = batchedTip(1_000_000n, 25_000n);
+    const withFee = await makeRequest(tipper, {
+      tip: { chainId: 1, txHash: hash, feeTxHashes: { [FEE_RECIPIENT]: hash, [stranger.wallet.address]: unrelated } }
     });
-
-    it("does not count one transfer as both the tip and the fee", async () => {
-      const hash = batch([1_000_000n]);
-      expectFailure(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), ownerSettings), /owes the community a fee of 25000/);
-    });
+    expect(await run(withFee, percentSettings)).toMatchObject({ success: true });
+    expect([...community.storage.keys()].some((key) => key.includes(unrelated))).toBe(false);
   });
 
   it("rejects a tip that paid no fee", async () => {
-    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip(1_000_000n) } });
-    expectFailure(await run(request, percentSettings), /owes the community a fee of 25000.*No such transfer is in the tip transaction/);
+    const hash = usdcTip(1_000_000n);
+    expectFailure(await run(await claimWithFee(hash, hash), percentSettings), /owes a fee of 25000.*No such transfer is in the tip transaction/);
   });
 
   it("rejects a fee that is one unit short", async () => {
-    const hash = chain.add(newTxHash(), {
-      from,
-      to: from,
-      logs: [erc20Transfer(USDC, from, to, 1_000_000n), erc20Transfer(USDC, from, FEE_RECIPIENT, 24_999n)]
-    });
-    expectFailure(
-      await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), percentSettings),
-      /owes the community a fee of 25000/
-    );
+    const hash = batchedTip(1_000_000n, 24_999n);
+    expectFailure(await run(await claimWithFee(hash, hash), percentSettings), /owes a fee of 25000/);
   });
 
   it("rejects a fee paid by another wallet, to another address, or in another token", async () => {
@@ -882,12 +887,27 @@ describe("community fee", () => {
     ];
     for (const log of cases) {
       const feeHash = chain.add(newTxHash(), { from, to: USDC, logs: [log] });
-      const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash, feeTxHash: feeHash } });
-      expectFailure(await run(request, percentSettings), /The fee transaction does not contain it/);
+      expectFailure(await run(await claimWithFee(tipHash, feeHash), percentSettings), /does not contain it/);
     }
   });
 
-  it("applies the transaction checks to the fee transaction too", async () => {
+  it("takes the first fee event that is large enough, in log order", async () => {
+    const tipHash = usdcTip(1_000_000n);
+    const feeHash = chain.add(newTxHash(), {
+      from,
+      to: from,
+      logs: [
+        erc20Transfer(USDC, from, FEE_RECIPIENT, 10n),
+        erc20Transfer(USDC, from, FEE_RECIPIENT, 26_000n),
+        erc20Transfer(USDC, from, FEE_RECIPIENT, 90_000n)
+      ]
+    });
+    expect(feesOf(await run(await claimWithFee(tipHash, feeHash), percentSettings))).toEqual({
+      [FEE_KEY]: { token: USDC, amount: "26000", txHash: feeHash }
+    });
+  });
+
+  it("applies the transaction checks to a fee transaction too", async () => {
     const tipHash = usdcTip(1_000_000n);
     const log = erc20Transfer(USDC, from, FEE_RECIPIENT, 25_000n);
     const relayed = chain.add(newTxHash(), { from: stranger.wallet.address, to: USDC, logs: [log] });
@@ -895,7 +915,7 @@ describe("community fee", () => {
     const otherParent = chain.add(newTxHash(), { from, to: USDC, input: withBinding(OTHER_PARENT_CID), logs: [log] });
     const reverted = chain.add(newTxHash(), { from, to: USDC, status: "reverted", logs: [log] });
 
-    const claim = (feeTxHash: string) => makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash, feeTxHash } });
+    const claim = (feeTxHash: string) => claimWithFee(tipHash, feeTxHash);
     expectFailure(await run(await claim(relayed), percentSettings), /fee transaction was not sent by one of your proven wallets/);
     expectFailure(await run(await claim(unbound), percentSettings), /fee transaction does not end with the parent binding/);
     expectFailure(await run(await claim(otherParent), percentSettings), /fee transaction does not end with the parent binding/);
@@ -903,97 +923,214 @@ describe("community fee", () => {
     expectFailure(await run(await claim(newTxHash()), percentSettings), /fee transaction is not mined yet/);
   });
 
-  it("owes nothing when the percentage rounds down to zero", async () => {
-    const result = await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip(39n) } }), percentSettings);
-    expect(result).toMatchObject({ success: true });
-    expect((result as unknown as { commentUpdate: { tip: { fee?: unknown } } }).commentUpdate.tip.fee).toBeUndefined();
-  });
-
-  it("ignores a feeTxHash when no fee is owed: it is not read and not marked as used", async () => {
-    // Not on the fake chain at all, so reading it would reject the claim as not mined.
-    const feeTxHash = newTxHash();
-    const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip(39n), feeTxHash } });
-    const result = await run(request, percentSettings);
-    expect(result).toMatchObject({ success: true });
-    expect((result as unknown as { commentUpdate: { tip: { fee?: unknown } } }).commentUpdate.tip.fee).toBeUndefined();
-    expect([...community.storage.keys()].some((key) => key.includes(feeTxHash))).toBe(false);
-  });
-
-  it("does not count the tip's own transfer as the fee when the fee recipient is the author being tipped", async () => {
-    const settings = buildSettings({ tokens: [{ ...usdc, fee: { percent: "50" } }], feeRecipient: to });
-    const alone = chain.add(newTxHash(), {
-      from,
-      to: from,
-      logs: [erc20Transfer(USDC, from, to, 1000n)]
+  describe("a declared fee is always owed", () => {
+    it("rejects a tip for which a percentage fee comes to 0, whether or not a fee transaction is named", async () => {
+      // 2.5% of 39 is 0.975, which rounds down to 0. validateChallengeSettings refuses a list that lets
+      // such a tip in, so this is a list saved before that check.
+      const hash = usdcTip(39n);
+      expectFailure(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), percentSettings), /too small: the fee it owes to .* comes to 0/);
+      expectFailure(await run(await claimWithFee(hash, hash), percentSettings), /too small/);
+      // One unit more owes a fee of 1.
+      const enough = batchedTip(40n, 1n);
+      expect(await run(await claimWithFee(enough, enough), percentSettings)).toMatchObject({ success: true });
     });
-    expectFailure(
-      await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: alone } }), settings),
-      /owes the community a fee of 500/
-    );
 
-    const both = chain.add(newTxHash(), {
-      from,
-      to: from,
-      logs: [erc20Transfer(USDC, from, to, 1000n), erc20Transfer(USDC, from, to, 500n)]
+    it("rejects a tip paid to a fee's recipient, in either letter case of the settings", async () => {
+      for (const key of [to, to.toLowerCase()]) {
+        const settings = buildSettings({ tokens: [{ ...usdc, fees: { [key]: { percent: "2.5" } } }] });
+        // Tip and fee as two transfers to the same address, tip first: the shape that was accepted before.
+        const hash = chain.add(newTxHash(), {
+          from,
+          to: from,
+          logs: [erc20Transfer(USDC, from, to, 1_000_000n), erc20Transfer(USDC, from, to, 25_000n)]
+        });
+        const result = await run(await claimWithFee(hash, hash, to), settings);
+        expectFailure(result, /cannot be paid to a fee's recipient/);
+        expect(community.storage.size).toBe(0);
+      }
     });
-    expect(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: both } }), settings)).toMatchObject({
-      success: true,
-      commentUpdate: { tip: { amount: "1000", fee: { amount: "500" } } }
+
+    it("rejects a native tip paid to a fee's recipient", async () => {
+      const settings = buildSettings({ tokens: [{ ...native, fees: { [to]: { amount: "100" } } }] });
+      const tipHash = chain.add(newTxHash(), { from, to, value: 1n });
+      const feeHash = chain.add(newTxHash(), { from, to, value: 100n });
+      expectFailure(await run(await claimWithFee(tipHash, feeHash, to), settings), /cannot be paid to a fee's recipient/);
+    });
+
+    describe("when a fee's recipient is another proven wallet of the author being tipped", () => {
+      // The community's owner receives the fee at one wallet and is tipped at another.
+      const feeWallet = makeAuthor(42).wallet;
+      const ownerSettings = buildSettings({ tokens: [{ ...usdc, fees: { [feeWallet.address]: { percent: "2.5" } } }] });
+      const batch = (transfers: [Address, bigint][]): string =>
+        chain.add(newTxHash(), { from, to: from, logs: transfers.map(([receiver, amount]) => erc20Transfer(USDC, from, receiver, amount)) });
+
+      beforeEach(async () => {
+        const feeEntry = {
+          address: feeWallet.address,
+          timestamp: 1_700_000_000,
+          signature: {
+            signature: await feeWallet.signMessage({
+              message: `{"domainSeparator":"bitsocial-author-wallet","authorPublicKey":"${recipient.keyAddress}","walletAddress":"${feeWallet.address.toLowerCase()}","timestamp":1700000000}`
+            }),
+            type: "eip191"
+          }
+        };
+        await addParentComment(community, recipient, { wallets: { eth: await signWallet(recipient), fees: feeEntry } });
+      });
+
+      it("accepts a tip to the other wallet, with the fee paid", async () => {
+        const hash = batch([
+          [to, 1_000_000n],
+          [feeWallet.address, 25_000n]
+        ]);
+        const result = await run(await claimWithFee(hash, hash, feeWallet.address), ownerSettings);
+        expect(result).toMatchObject({ success: true, commentUpdate: { tip: { to, amount: "1000000" } } });
+        expect(feesOf(result)).toEqual({ [feeWallet.address.toLowerCase()]: { token: USDC, amount: "25000", txHash: hash } });
+      });
+
+      // The order is the rule: the first transfer to a proven wallet of the author is the tip. A batch
+      // built the other way round is read as a tip to the fee's recipient.
+      it("rejects a batch that puts the fee first", async () => {
+        const hash = batch([
+          [feeWallet.address, 25_000n],
+          [to, 1_000_000n]
+        ]);
+        expectFailure(await run(await claimWithFee(hash, hash, feeWallet.address), ownerSettings), /cannot be paid to a fee's recipient/);
+      });
+
+      it("rejects a tip sent straight to the wallet that receives the fee", async () => {
+        const hash = batch([
+          [feeWallet.address, 1_000_000n],
+          [feeWallet.address, 25_000n]
+        ]);
+        expectFailure(await run(await claimWithFee(hash, hash, feeWallet.address), ownerSettings), /cannot be paid to a fee's recipient/);
+      });
     });
   });
 
   it("charges a flat ERC-20 fee in the tipped token", async () => {
-    const settings = buildSettings({ tokens: [{ ...usdc, fee: { amount: "500" } }], feeRecipient: FEE_RECIPIENT });
-    const paid = chain.add(newTxHash(), {
-      from,
-      to: from,
-      logs: [erc20Transfer(USDC, from, to, 10n), erc20Transfer(USDC, from, FEE_RECIPIENT, 500n)]
-    });
-    expect(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: paid } }), settings)).toMatchObject({
-      success: true,
-      commentUpdate: { tip: { amount: "10", fee: { amount: "500", token: USDC } } }
-    });
-    expectFailure(
-      await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip(10n) } }), settings),
-      /owes the community a fee of 500/
-    );
+    const settings = buildSettings({ tokens: [{ ...usdc, fees: { [FEE_RECIPIENT]: { amount: "500" } } }] });
+    const paid = batchedTip(10n, 500n);
+    const result = await run(await claimWithFee(paid, paid), settings);
+    expect(result).toMatchObject({ success: true, commentUpdate: { tip: { amount: "10" } } });
+    expect(feesOf(result)).toEqual({ [FEE_KEY]: { token: USDC, amount: "500", txHash: paid } });
+
+    const unpaid = usdcTip(10n);
+    expectFailure(await run(await claimWithFee(unpaid, unpaid), settings), /owes a fee of 500/);
   });
 
-  it("charges an ERC-721 tip a flat fee in the named ERC-20", async () => {
-    const settings = buildSettings({
-      tokens: [{ ...nft, fee: { amount: "1000000", token: USDC } }],
-      feeRecipient: FEE_RECIPIENT
+  describe("two fees", () => {
+    const twoFees = buildSettings({
+      tokens: [{ ...usdc, fees: { [FEE_RECIPIENT]: { percent: "2.5" }, [ZERO_ADDRESS]: { percent: "1" } } }]
     });
-    const paid = chain.add(newTxHash(), {
-      from,
-      to: from,
-      logs: [erc721Transfer(NFT, from, to, 7n), erc20Transfer(USDC, from, FEE_RECIPIENT, 1_000_000n)]
-    });
-    expect(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: paid } }), settings)).toMatchObject({
-      success: true,
-      commentUpdate: { tip: { type: "erc721", tokenId: "7", fee: { amount: "1000000", token: USDC } } }
+    const claimTwo = (txHash: string, feeTxHash: string, burnTxHash: string) =>
+      makeRequest(tipper, { tip: { chainId: 1, txHash, feeTxHashes: { [FEE_RECIPIENT]: feeTxHash, [ZERO_ADDRESS]: burnTxHash } } });
+    const feeLog = erc20Transfer(USDC, from, FEE_RECIPIENT, 25_000n);
+    // What a call to the token's burn(uint256) emits: a Transfer from the holder to the zero address.
+    const burnLog = erc20Transfer(USDC, from, ZERO_ADDRESS, 10_000n);
+    const tipLog = erc20Transfer(USDC, from, to, 1_000_000n);
+    const bothFees = (feeTxHash: string, burnTxHash: string) => ({
+      [FEE_KEY]: { token: USDC, amount: "25000", txHash: feeTxHash },
+      [ZERO_ADDRESS]: { token: USDC, amount: "10000", txHash: burnTxHash }
     });
 
-    const unpaid = chain.add(newTxHash(), {
-      from,
-      to: NFT,
-      logs: [erc721Transfer(NFT, from, to, 8n)]
+    it("accepts both in the tip's transaction, each computed from the tip alone", async () => {
+      const hash = chain.add(newTxHash(), { from, to: from, logs: [tipLog, burnLog, feeLog] });
+      const result = await run(await claimTwo(hash, hash, hash), twoFees);
+      expect(result).toMatchObject({ success: true });
+      expect(feesOf(result)).toEqual(bothFees(hash, hash));
+      // One transaction, held once.
+      expect(community.storage.size).toBe(1);
     });
-    expectFailure(
-      await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: unpaid } }), settings),
-      /owes the community a fee of 1000000/
-    );
+
+    it("accepts both in one separate transaction", async () => {
+      const tipHash = usdcTip(1_000_000n);
+      const feesHash = chain.add(newTxHash(), { from, to: from, logs: [feeLog, burnLog] });
+      const result = await run(await claimTwo(tipHash, feesHash, feesHash), twoFees);
+      expect(result).toMatchObject({ success: true });
+      expect(feesOf(result)).toEqual(bothFees(feesHash, feesHash));
+      expect(community.storage.size).toBe(2);
+    });
+
+    it("accepts them in two separate transactions, and one in the tip's with the other apart", async () => {
+      const tipHash = usdcTip(1_000_000n);
+      const feeHash = chain.add(newTxHash(), { from, to: USDC, logs: [feeLog] });
+      const burnHash = chain.add(newTxHash(), { from, to: USDC, logs: [burnLog] });
+      const result = await run(await claimTwo(tipHash, feeHash, burnHash), twoFees);
+      expect(feesOf(result)).toEqual(bothFees(feeHash, burnHash));
+      expect(community.storage.size).toBe(3);
+
+      const tipWithFee = chain.add(newTxHash(), { from, to: from, logs: [tipLog, feeLog] });
+      const otherBurn = chain.add(newTxHash(), { from, to: USDC, logs: [burnLog] });
+      expect(feesOf(await run(await claimTwo(tipWithFee, tipWithFee, otherBurn), twoFees))).toEqual(bothFees(tipWithFee, otherBurn));
+    });
+
+    it("rejects a tip that paid one of the two, or listed one of the two", async () => {
+      const onlyFee = chain.add(newTxHash(), { from, to: from, logs: [tipLog, feeLog] });
+      expectFailure(await run(await claimTwo(onlyFee, onlyFee, onlyFee), twoFees), /owes a fee of 10000 .* to 0x0000000000000000000000000000000000000000/);
+
+      const both = chain.add(newTxHash(), { from, to: from, logs: [tipLog, feeLog, burnLog] });
+      expectFailure(await run(await claimWithFee(both, both), twoFees), /feeTxHashes has no key for that recipient/);
+      expect(community.storage.size).toBe(0);
+    });
+  });
+
+  describe("an ERC-721 tip", () => {
+    it("is charged a flat fee in the named ERC-20", async () => {
+      const settings = buildSettings({ tokens: [{ ...nft, fees: { [FEE_RECIPIENT]: { amount: "1000000", token: USDC } } }] });
+      const paid = chain.add(newTxHash(), {
+        from,
+        to: from,
+        logs: [erc721Transfer(NFT, from, to, 7n), erc20Transfer(USDC, from, FEE_RECIPIENT, 1_000_000n)]
+      });
+      const result = await run(await claimWithFee(paid, paid), settings);
+      expect(result).toMatchObject({ success: true, commentUpdate: { tip: { type: "erc721", tokenId: "7" } } });
+      expect(feesOf(result)).toEqual({ [FEE_KEY]: { token: USDC, amount: "1000000", txHash: paid } });
+
+      const unpaid = chain.add(newTxHash(), { from, to: NFT, logs: [erc721Transfer(NFT, from, to, 8n)] });
+      expectFailure(await run(await claimWithFee(unpaid, unpaid), settings), /owes a fee of 1000000/);
+    });
+
+    it("is charged a flat fee in the native coin when the fee names no token", async () => {
+      const settings = buildSettings({ tokens: [{ ...nft, fees: { [FEE_RECIPIENT]: { amount: "500" } } }] });
+      const tipHash = chain.add(newTxHash(), { from, to: NFT, logs: [erc721Transfer(NFT, from, to, 7n)] });
+      const feeHash = chain.add(newTxHash(), { from, to: FEE_RECIPIENT, value: 500n });
+      const result = await run(await claimWithFee(tipHash, feeHash), settings);
+      expect(result).toMatchObject({ success: true, commentUpdate: { tip: { type: "erc721", tokenId: "7" } } });
+      // No token member: the fee was paid in the native coin.
+      expect(feesOf(result)).toEqual({ [FEE_KEY]: { amount: "500", txHash: feeHash } });
+
+      expectFailure(await run(await claimWithFee(tipHash, tipHash), settings), /must be a transaction of its own/);
+    });
+
+    it("can owe one fee in the native coin and one in an ERC-20", async () => {
+      const settings = buildSettings({
+        tokens: [{ ...nft, fees: { [FEE_RECIPIENT]: { amount: "500" }, [ZERO_ADDRESS]: { amount: "1000", token: USDC } } }]
+      });
+      const tipHash = chain.add(newTxHash(), {
+        from,
+        to: from,
+        logs: [erc721Transfer(NFT, from, to, 7n), erc20Transfer(USDC, from, ZERO_ADDRESS, 1000n)]
+      });
+      const feeHash = chain.add(newTxHash(), { from, to: FEE_RECIPIENT, value: 500n });
+      const request = await makeRequest(tipper, {
+        tip: { chainId: 1, txHash: tipHash, feeTxHashes: { [FEE_RECIPIENT]: feeHash, [ZERO_ADDRESS]: tipHash } }
+      });
+      expect(feesOf(await run(request, settings))).toEqual({
+        [FEE_KEY]: { amount: "500", txHash: feeHash },
+        [ZERO_ADDRESS]: { token: USDC, amount: "1000", txHash: tipHash }
+      });
+    });
   });
 
   describe("native coin", () => {
-    const settings = buildSettings({ tokens: [{ ...native, fee: { percent: "2" } }], feeRecipient: FEE_RECIPIENT });
+    const settings = buildSettings({ tokens: [{ ...native, fees: { [FEE_RECIPIENT]: { percent: "2" } } }] });
     const nativeTip = (): string => chain.add(newTxHash(), { from, to, value: 1000n });
 
     it("accepts a native fee as a separate direct transaction", async () => {
       const tipHash = nativeTip();
       const feeHash = chain.add(newTxHash(), { from, to: FEE_RECIPIENT, value: 20n });
-      const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash, feeTxHash: feeHash } });
-      expect(await run(request, settings)).toEqual({
+      expect(await run(await claimWithFee(tipHash, feeHash), settings)).toEqual({
         success: true,
         commentUpdate: {
           tip: {
@@ -1004,39 +1141,51 @@ describe("community fee", () => {
             from,
             to,
             amount: "1000",
-            fee: { txHash: feeHash, to: FEE_RECIPIENT, amount: "20" }
+            fees: { [FEE_KEY]: { amount: "20", txHash: feeHash } }
           }
         }
       });
     });
 
-    it("rejects a native tip with no fee transaction, or with the tip's own hash as the fee", async () => {
+    it("rejects a native tip with no fee transaction, or with the tip's own hash as the fee's", async () => {
       const tipHash = nativeTip();
       expectFailure(
         await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash } }), settings),
-        /must be a separate transaction/
+        /feeTxHashes has no key for that recipient/
       );
-      expectFailure(
-        await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash, feeTxHash: tipHash } }), settings),
-        /must be a separate transaction/
-      );
+      expectFailure(await run(await claimWithFee(tipHash, tipHash), settings), /must be a transaction of its own/);
     });
 
     it("rejects a native fee that is short, to another address, or from another wallet", async () => {
       const tipHash = nativeTip();
       const short = chain.add(newTxHash(), { from, to: FEE_RECIPIENT, value: 19n });
-      const fromStranger = chain.add(newTxHash(), {
-        from: stranger.wallet.address,
-        to: FEE_RECIPIENT,
-        value: 20n
-      });
+      const fromStranger = chain.add(newTxHash(), { from: stranger.wallet.address, to: FEE_RECIPIENT, value: 20n });
       const elsewhere = chain.add(newTxHash(), { from, to: stranger.wallet.address, value: 20n });
       for (const feeTxHash of [short, elsewhere]) {
-        const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash, feeTxHash } });
-        expectFailure(await run(request, settings), /owes the community a fee of 20 in the native coin/);
+        expectFailure(await run(await claimWithFee(tipHash, feeTxHash), settings), /owes a fee of 20 in the native coin/);
       }
-      const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash, feeTxHash: fromStranger } });
-      expectFailure(await run(request, settings), /fee transaction was not sent by one of your proven wallets/);
+      expectFailure(await run(await claimWithFee(tipHash, fromStranger), settings), /fee transaction was not sent by one of your proven wallets/);
+    });
+
+    it("takes a native tip with two native fees as three transactions", async () => {
+      const twoFees = buildSettings({
+        tokens: [{ ...native, fees: { [FEE_RECIPIENT]: { percent: "2" }, [ZERO_ADDRESS]: { amount: "5" } } }]
+      });
+      const tipHash = nativeTip();
+      const feeHash = chain.add(newTxHash(), { from, to: FEE_RECIPIENT, value: 20n });
+      const burnHash = chain.add(newTxHash(), { from, to: ZERO_ADDRESS, value: 5n });
+      const claim = (first: string, second: string) =>
+        makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash, feeTxHashes: { [FEE_RECIPIENT]: first, [ZERO_ADDRESS]: second } } });
+
+      // One native transaction goes to one address, so it cannot carry both fees.
+      expectFailure(await run(await claim(feeHash, feeHash), twoFees), /owes a fee of 5 in the native coin/);
+
+      const result = await run(await claim(feeHash, burnHash), twoFees);
+      expect(feesOf(result)).toEqual({
+        [FEE_KEY]: { amount: "20", txHash: feeHash },
+        [ZERO_ADDRESS]: { amount: "5", txHash: burnHash }
+      });
+      expect(community.storage.size).toBe(3);
     });
   });
 });
@@ -1168,43 +1317,90 @@ describe("a transaction backs one tip only", () => {
     expect(results.filter((result) => "success" in result && result.success === true)).toHaveLength(1);
   });
 
-  it("does not let a fee transaction pay for two tips, or serve as another tip", async () => {
-    const settings = buildSettings({ tokens: [{ ...usdc, fee: { percent: "2.5" } }], feeRecipient: FEE_RECIPIENT });
-    const feeHash = chain.add(newTxHash(), {
-      from,
-      to: USDC,
-      logs: [erc20Transfer(USDC, from, FEE_RECIPIENT, 25_000n)]
+  describe("a transaction that carried a fee", () => {
+    const settings = buildSettings({ tokens: [{ ...usdc, fees: { [FEE_RECIPIENT]: { percent: "2.5" } } }] });
+    const tipLog = erc20Transfer(USDC, from, to, 1_000_000n);
+    const feeLog = erc20Transfer(USDC, from, FEE_RECIPIENT, 25_000n);
+    const claim = (txHash: string, feeTxHash: string, signature: string) =>
+      makeRequest(tipper, { tip: { chainId: 1, txHash, feeTxHashes: { [FEE_RECIPIENT]: feeTxHash } }, signature });
+    // The first reply lands, so its transactions are used for good.
+    const land = async (txHash: string, feeTxHash: string): Promise<void> => {
+      expect(await run(await claim(txHash, feeTxHash, `landed ${txHash}`), settings)).toMatchObject({ success: true });
+      community.landedSignatures.add(`landed ${txHash}`);
+      vi.setSystemTime((now + HOLD_FALLBACK_SECONDS * 10) * 1000);
+    };
+    const expectUsed = async (txHash: string, feeTxHash: string, used: string): Promise<void> => {
+      const result = await run(await claim(txHash, feeTxHash, `second ${txHash} ${feeTxHash}`), settings);
+      expectFailure(result, /has already been used/);
+      expect((result as { error: string }).error).toContain(used);
+    };
+
+    it("cannot carry the fee of a second tip", async () => {
+      const feeHash = chain.add(newTxHash(), { from, to: USDC, logs: [feeLog] });
+      await land(usdcTip(1_000_000n), feeHash);
+      await expectUsed(usdcTip(1_000_000n), feeHash, feeHash);
     });
 
-    const first = await makeRequest(tipper, {
-      tip: { chainId: 1, txHash: usdcTip(1_000_000n), feeTxHash: feeHash },
-      signature: "fee-first"
+    it("cannot be the tip transaction of a second tip", async () => {
+      // A fee transaction that also moves the token to the author, so it could pass as a tip with its fee.
+      const feeHash = chain.add(newTxHash(), { from, to: from, logs: [feeLog, tipLog] });
+      await land(usdcTip(1_000_000n), feeHash);
+      await expectUsed(feeHash, feeHash, feeHash);
     });
-    expect(await run(first, settings)).toMatchObject({ success: true });
-    community.landedSignatures.add("fee-first");
 
-    const second = await makeRequest(tipper, {
-      tip: { chainId: 1, txHash: usdcTip(1_000_000n), feeTxHash: feeHash },
-      signature: "fee-second"
+    it("cannot be claimed again in another letter case", async () => {
+      const feeHash = chain.add(newTxHash(), { from, to: USDC, logs: [feeLog] });
+      await land(usdcTip(1_000_000n), feeHash);
+      const upperCase = `0x${feeHash.slice(2).toUpperCase()}`;
+      expect(upperCase).not.toBe(feeHash);
+      await expectUsed(usdcTip(1_000_000n), upperCase, feeHash);
     });
-    const result = await run(second, settings);
-    expectFailure(result, /has already been used/);
-    expect((result as { error: string }).error).toContain(feeHash);
-  });
 
-  it("does not burn a transaction when the claim is rejected", async () => {
-    const settings = buildSettings({ tokens: [{ ...usdc, fee: { percent: "2.5" } }], feeRecipient: FEE_RECIPIENT });
-    const tipHash = usdcTip(1_000_000n);
-    const unpaid = await makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash }, signature: "unpaid" });
-    expectFailure(await run(unpaid, settings), /owes the community a fee/);
-
-    const feeHash = chain.add(newTxHash(), {
-      from,
-      to: USDC,
-      logs: [erc20Transfer(USDC, from, FEE_RECIPIENT, 25_000n)]
+    it("is used once when the tip and its fee share it, and no second tip can take its fee from it", async () => {
+      const shared = chain.add(newTxHash(), { from, to: from, logs: [tipLog, feeLog] });
+      await land(shared, shared);
+      expect(community.storage.size).toBe(1);
+      // A used tip transaction, named as the fee transaction of another tip.
+      await expectUsed(usdcTip(1_000_000n), shared, shared);
     });
-    const paid = await makeRequest(tipper, { tip: { chainId: 1, txHash: tipHash, feeTxHash: feeHash }, signature: "paid" });
-    expect(await run(paid, settings)).toMatchObject({ success: true });
+
+    it("is used for both recipients when one transaction carries both fees", async () => {
+      const twoFees = buildSettings({
+        tokens: [{ ...usdc, fees: { [FEE_RECIPIENT]: { percent: "2.5" }, [ZERO_ADDRESS]: { percent: "1" } } }]
+      });
+      const burnLog = erc20Transfer(USDC, from, ZERO_ADDRESS, 10_000n);
+      const feesHash = chain.add(newTxHash(), { from, to: from, logs: [feeLog, burnLog] });
+      const first = await makeRequest(tipper, {
+        tip: { chainId: 1, txHash: usdcTip(1_000_000n), feeTxHashes: { [FEE_RECIPIENT]: feesHash, [ZERO_ADDRESS]: feesHash } },
+        signature: "both"
+      });
+      expect(await run(first, twoFees)).toMatchObject({ success: true });
+      community.landedSignatures.add("both");
+      expect(community.storage.size).toBe(2);
+
+      // Named under either recipient by a second tip, with the other fee paid afresh.
+      const freshFee = chain.add(newTxHash(), { from, to: USDC, logs: [feeLog] });
+      const freshBurn = chain.add(newTxHash(), { from, to: USDC, logs: [burnLog] });
+      for (const feeTxHashes of [
+        { [FEE_RECIPIENT]: feesHash, [ZERO_ADDRESS]: freshBurn },
+        { [FEE_RECIPIENT]: freshFee, [ZERO_ADDRESS]: feesHash }
+      ]) {
+        const second = await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip(1_000_000n), feeTxHashes } });
+        const result = await run(second, twoFees);
+        expectFailure(result, /has already been used/);
+        expect((result as { error: string }).error).toContain(feesHash);
+      }
+    });
+
+    it("is not used up by a claim that is rejected", async () => {
+      const tipHash = usdcTip(1_000_000n);
+      const tooLittle = chain.add(newTxHash(), { from, to: USDC, logs: [erc20Transfer(USDC, from, FEE_RECIPIENT, 1n)] });
+      expectFailure(await run(await claim(tipHash, tooLittle, "unpaid"), settings), /owes a fee/);
+      expect(community.storage.size).toBe(0);
+
+      const feeHash = chain.add(newTxHash(), { from, to: USDC, logs: [feeLog] });
+      expect(await run(await claim(tipHash, feeHash, "paid"), settings)).toMatchObject({ success: true });
+    });
   });
 
   it("does not confuse the same hash on two chain IDs", async () => {
