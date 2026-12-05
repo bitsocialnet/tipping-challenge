@@ -12,6 +12,7 @@ const validate = (options: Record<string, string>, publicOptions: string[]) => (
   validateChallengeSettings({
     challengeSettings: { name: "@bitsocial/tipping-challenge", options, publicOptions } as CommunityChallengeSetting,
     community: {} as unknown as ValidationCommunity,
+    challengeIndex: 0,
     log: makeLog()
   });
 

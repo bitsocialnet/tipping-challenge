@@ -100,11 +100,40 @@ const parseSettings = (challengeSettings: CommunityChallengeSetting | undefined)
 // the community hold whichever of the two settings an edit changes.
 const validateChallengeSettings = ({
   challengeSettings,
+  challengeIndex,
   community
-}: Pick<ValidateChallengeSettingsArgsInput, "community" | "log"> & {
+}: Pick<ValidateChallengeSettingsArgsInput, "community" | "log" | "challengeIndex"> & {
   challengeSettings: CommunityChallengeSetting;
 }): void => {
   const publicOptions = challengeSettings.publicOptions ?? [];
+
+  // The checks on the community's other challenges. `challengeIndex` is this challenge's place in
+  // settings.challenges, which is also the number another challenge's exclude names it by.
+  (community.settings?.challenges ?? []).forEach((other, otherIndex) => {
+    if (otherIndex === challengeIndex) return;
+
+    // A client sends its claim under the index of the first challenge that publishes the token list, so
+    // a second tipping challenge never receives one: its tokens, fees and minimums would be published
+    // and never applied. Recognised by the option that identifies the contract, not by this package's
+    // name, so another implementation of tipping/v1 on the same community is caught too. Both entries
+    // are validated, so the message names both and reads the same from either.
+    if (other.options?.[TIPPING_V1_TOKENS_OPTION] !== undefined) {
+      const [first, second] = [challengeIndex, otherIndex].sort((a, b) => a - b);
+      throw new Error(
+        `settings.challenges[${first}] and settings.challenges[${second}] are both tipping challenges: each sets ${TIPPING_V1_TOKENS_OPTION}. A community can have one only, since a client sends its tip claim to the first and the second would never receive one. Remove one of them, and list every token in the other`
+      );
+    }
+
+    // An exclude item with `challenges` excuses an author from that challenge when the challenges it
+    // names have succeeded. This one succeeds for every publication that carries no claim, so such an
+    // item would excuse everyone who does not tip, and the other challenge would stop running.
+    const naming = (other.exclude ?? []).some((item) => item.challenges?.includes(challengeIndex));
+    if (naming) {
+      throw new Error(
+        `settings.challenges[${otherIndex}] has an exclude item whose challenges lists ${challengeIndex}, the tipping challenge. The tipping challenge succeeds for every publication that carries no tip, so that item would excuse every author who does not tip from challenge ${otherIndex}, and it would stop running. Remove ${challengeIndex} from that exclude item`
+      );
+    }
+  });
 
   // A community that replaces author identities serves each comment under an alias key, without
   // author.wallets. A tip record names wallets the served comments do not prove, so no client can display

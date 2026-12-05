@@ -21,7 +21,7 @@ const communityWith = (features?: Record<string, unknown>): ValidationCommunity 
   ({ ...(features ? { features } : {}) }) as unknown as ValidationCommunity;
 
 const validate = (params: Parameters<typeof buildSettings>[0], community = communityWith()) => () =>
-  validateChallengeSettings({ challengeSettings: buildSettings(params), community, log: makeLog() });
+  validateChallengeSettings({ challengeSettings: buildSettings(params), community, challengeIndex: 0, log: makeLog() });
 
 describe("factory", () => {
   it("returns the challenge file without throwing, even for settings that would not validate", () => {
@@ -62,6 +62,7 @@ describe("validateChallengeSettings", () => {
       validateChallengeSettings({
         challengeSettings: { ...buildSettings({ tokens: [native] }), exclude } as Parameters<typeof validateChallengeSettings>[0]["challengeSettings"],
         community: communityWith(),
+        challengeIndex: 0,
         log: makeLog()
       });
     expect(withExclude([{ roles: ["moderator"] }])).toThrow(/exclude cannot be set on the tipping challenge/);
@@ -78,6 +79,66 @@ describe("validateChallengeSettings", () => {
     }
     expect(validate({ tokens: [native] }, communityWith({ pseudonymityMode: undefined }))).not.toThrow();
     expect(validate({ tokens: [native] }, communityWith({ noUpvotes: true }))).not.toThrow();
+  });
+
+  // The checks that read the community's other challenges. pkc-js passes the community as the edit leaves
+  // it, and the place of the challenge being validated in settings.challenges.
+  describe("the community's other challenges", () => {
+    const tipping = buildSettings({ tokens: [native] });
+    const captcha = (exclude?: unknown): Record<string, unknown> => ({ name: "captcha-canvas-v3", ...(exclude !== undefined ? { exclude } : {}) });
+    const validateAt = (challenges: unknown[], challengeIndex: number) => () =>
+      validateChallengeSettings({
+        challengeSettings: challenges[challengeIndex] as Parameters<typeof validateChallengeSettings>[0]["challengeSettings"],
+        community: { settings: { challenges } } as unknown as ValidationCommunity,
+        challengeIndex,
+        log: makeLog()
+      });
+
+    it("accepts one tipping challenge next to other challenges, at any index", () => {
+      expect(validateAt([tipping, captcha()], 0)).not.toThrow();
+      expect(validateAt([captcha(), tipping, captcha()], 1)).not.toThrow();
+      expect(validateAt([tipping], 0)).not.toThrow();
+    });
+
+    describe("an exclude that names the tipping challenge", () => {
+      it("is refused, alone or next to other indexes, and the error names the challenge that has it", () => {
+        expect(validateAt([tipping, captcha([{ challenges: [0] }])], 0)).toThrow(
+          /settings\.challenges\[1\] has an exclude item whose challenges lists 0, the tipping challenge/
+        );
+        expect(validateAt([captcha(), tipping, captcha([{ roles: ["moderator"] }, { challenges: [0, 1] }])], 1)).toThrow(
+          /settings\.challenges\[2\] has an exclude item whose challenges lists 1/
+        );
+      });
+
+      it("is accepted when it names other indexes, or has no challenges", () => {
+        expect(validateAt([tipping, captcha([{ challenges: [2] }]), captcha()], 0)).not.toThrow();
+        expect(validateAt([tipping, captcha([{ roles: ["moderator"] }, { challenges: [] }])], 0)).not.toThrow();
+        // The same item, read against the tipping challenge's new place after a reorder.
+        expect(validateAt([captcha([{ challenges: [0] }]), tipping], 1)).not.toThrow();
+        expect(validateAt([captcha([{ challenges: [1] }]), tipping], 1)).toThrow(/whose challenges lists 1/);
+      });
+    });
+
+    describe("a second tipping challenge", () => {
+      const second = buildSettings({ tokens: [usdcWithFee] });
+      // Another implementation of tipping/v1: another name, the same option.
+      const otherPackage = { name: "another-tipping-package", options: second.options, publicOptions: second.publicOptions };
+
+      it("is refused whichever of the two is being validated, and the error names both indexes", () => {
+        const message = /settings\.challenges\[0\] and settings\.challenges\[2\] are both tipping challenges/;
+        expect(validateAt([tipping, captcha(), second], 0)).toThrow(message);
+        expect(validateAt([tipping, captcha(), second], 2)).toThrow(message);
+      });
+
+      it("is recognised by the option that identifies the contract, not by the package's name", () => {
+        expect(validateAt([tipping, otherPackage], 0)).toThrow(/are both tipping challenges/);
+        // The option is in `options` even when the other entry does not publish it.
+        expect(validateAt([tipping, { ...otherPackage, publicOptions: [] }], 0)).toThrow(/are both tipping challenges/);
+        // This package's name with no token list is not a second tipping challenge here. Its own
+        // validation refuses it for the missing option.
+        expect(validateAt([tipping, { name: "@bitsocial/tipping-challenge", options: {} }], 0)).not.toThrow();
+      });
+    });
   });
 
   it("requires the token list to be published", () => {
