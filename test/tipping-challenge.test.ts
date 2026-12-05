@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { concat, encodeFunctionData, erc20Abi, getAddress, type Address, type Hex } from "viem";
-import { getChallenge, RECLAIM_AFTER_SECONDS } from "../src/tipping-challenge.js";
+import { getChallenge, HOLD_FALLBACK_SECONDS } from "../src/tipping-challenge.js";
 import type { TipToken } from "../src/contract.js";
 import type { ChallengeResultInput, GetChallengeArgsInput } from "../src/types.js";
 import {
@@ -814,6 +814,48 @@ describe("community fee", () => {
     });
   });
 
+  // The community's owner is tipped on their own comment: the fee recipient is also a proven wallet of the
+  // author being tipped, so the tip and the fee are two transfers between the same pair of addresses.
+  describe("when the fee recipient is the author being tipped", () => {
+    const ownerSettings = buildSettings({ tokens: [{ ...usdc, fee: { percent: "2.5" } }], feeRecipient: to });
+    const batch = (amounts: bigint[]): string =>
+      chain.add(newTxHash(), { from, to: from, logs: amounts.map((amount) => erc20Transfer(USDC, from, to, amount)) });
+
+    it("records the tip and the fee of a batch that puts the tip first", async () => {
+      const hash = batch([1_000_000n, 25_000n]);
+      const result = await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), ownerSettings);
+      expect(result).toMatchObject({
+        success: true,
+        commentUpdate: { tip: { amount: "1000000", fee: { txHash: hash, to, amount: "25000" } } }
+      });
+    });
+
+    // The order is the rule: the first transfer is the tip. Nothing in the transaction says which one the
+    // client meant, so a batch built the other way round is read as a small tip with a large fee.
+    it("reads a batch that puts the fee first as a tip of the fee's amount", async () => {
+      const hash = batch([25_000n, 1_000_000n]);
+      const result = await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), ownerSettings);
+      expect(result).toMatchObject({
+        success: true,
+        commentUpdate: { tip: { amount: "25000", fee: { txHash: hash, to, amount: "1000000" } } }
+      });
+    });
+
+    it("rejects a batch that puts the fee first when the fee is below the token's minimum", async () => {
+      const settings = buildSettings({
+        tokens: [{ ...usdc, minAmount: "100000", fee: { percent: "2.5" } }],
+        feeRecipient: to
+      });
+      const hash = batch([25_000n, 1_000_000n]);
+      expectFailure(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), settings), /below this community's minimum/);
+    });
+
+    it("does not count one transfer as both the tip and the fee", async () => {
+      const hash = batch([1_000_000n]);
+      expectFailure(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: hash } }), ownerSettings), /owes the community a fee of 25000/);
+    });
+  });
+
   it("rejects a tip that paid no fee", async () => {
     const request = await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip(1_000_000n) } });
     expectFailure(await run(request, percentSettings), /owes the community a fee of 25000.*No such transfer is in the tip transaction/);
@@ -1014,7 +1056,7 @@ describe("a transaction backs one tip only", () => {
     expect(await run(first)).toMatchObject({ success: true });
     community.landedSignatures.add("first");
 
-    vi.setSystemTime((now + RECLAIM_AFTER_SECONDS * 10) * 1000);
+    vi.setSystemTime((now + HOLD_FALLBACK_SECONDS * 10) * 1000);
     const second = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "second" });
     expectFailure(await run(second), /has already been used for a tip in this community/);
   });
@@ -1032,16 +1074,90 @@ describe("a transaction backs one tip only", () => {
     expect(await run(first)).toMatchObject({ success: true });
 
     const second = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "retry" });
-    vi.setSystemTime((now + RECLAIM_AFTER_SECONDS - 1) * 1000);
-    expectFailure(await run(second), /has already been used/);
+    vi.setSystemTime((now + HOLD_FALLBACK_SECONDS - 1) * 1000);
+    expectFailure(await run(second), /is held for another publication/);
 
-    vi.setSystemTime((now + RECLAIM_AFTER_SECONDS) * 1000);
+    vi.setSystemTime((now + HOLD_FALLBACK_SECONDS) * 1000);
     expect(await run(second)).toMatchObject({ success: true });
 
     // and the transaction now belongs to the second publication
     community.landedSignatures.add("retry");
-    vi.setSystemTime((now + RECLAIM_AFTER_SECONDS * 5) * 1000);
+    vi.setSystemTime((now + HOLD_FALLBACK_SECONDS * 5) * 1000);
     expectFailure(await run(first), /has already been used/);
+  });
+
+  // A reply that passed this challenge but did not land (it failed a captcha, the exchange was cut off) is
+  // too old to send again five minutes after it was signed, so the author signs a new one. The transaction
+  // is still held for the first.
+  it("tells the author of a re-signed reply that the transaction is held, and until when", async () => {
+    const hash = usdcTip();
+    const first = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "signed first" });
+    expect(await run(first)).toMatchObject({ success: true });
+
+    vi.setSystemTime((now + 6 * 60) * 1000);
+    const resigned = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "signed again" });
+    const result = await run(resigned);
+    expectFailure(result, /is held for another publication/);
+    expect((result as { error: string }).error).toContain(new Date((now + HOLD_FALLBACK_SECONDS) * 1000).toISOString());
+    expect((result as { error: string }).error).not.toContain("already been used");
+  });
+
+  describe("when pkc-js reports its open challenge exchanges", () => {
+    it("holds a transaction while the claiming publication's exchange is open, however long that is", async () => {
+      community.inFlightSignatures = new Set(["exchange open"]);
+      const hash = usdcTip();
+      const first = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "exchange open" });
+      expect(await run(first)).toMatchObject({ success: true });
+
+      const second = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "exchange retry" });
+      const held = await run(second);
+      expectFailure(held, /is held for another publication/);
+      expect((held as { error: string }).error).toContain("free again as soon as that exchange ends");
+      expect((held as { error: string }).error).not.toContain("already been used");
+
+      // No timer releases it: the first publication can land for as long as its exchange is open.
+      vi.setSystemTime((now + HOLD_FALLBACK_SECONDS * 10) * 1000);
+      expectFailure(await run(second), /is held for another publication/);
+    });
+
+    it("frees the transaction as soon as that exchange has ended without the publication landing", async () => {
+      community.inFlightSignatures = new Set(["failed a captcha"]);
+      const hash = usdcTip();
+      const first = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "failed a captcha" });
+      expect(await run(first)).toMatchObject({ success: true });
+
+      community.inFlightSignatures.delete("failed a captcha");
+      vi.setSystemTime((now + 1) * 1000);
+      const resigned = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "signed again" });
+      expect(await run(resigned)).toMatchObject({ success: true });
+
+      // and the transaction now belongs to the second publication
+      community.landedSignatures.add("signed again");
+      expectFailure(await run(first), /has already been used/);
+    });
+
+    it("still refuses a transaction whose claiming publication landed and whose exchange has ended", async () => {
+      community.inFlightSignatures = new Set(["landed"]);
+      const hash = usdcTip();
+      const first = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "landed" });
+      expect(await run(first)).toMatchObject({ success: true });
+      community.landedSignatures.add("landed");
+      community.inFlightSignatures.delete("landed");
+
+      const second = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "second" });
+      expectFailure(await run(second), /has already been used for a tip in this community/);
+    });
+
+    it("does not hold a transaction because another publication's exchange is open", async () => {
+      community.inFlightSignatures = new Set();
+      const hash = usdcTip();
+      const first = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "gone" });
+      expect(await run(first)).toMatchObject({ success: true });
+      // One publication's exchange being open does not hold a transaction claimed by another.
+      community.inFlightSignatures.add("someone else");
+      const second = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "next" });
+      expect(await run(second)).toMatchObject({ success: true });
+    });
   });
 
   it("lets only one of two simultaneous claims through", async () => {
@@ -1104,7 +1220,7 @@ describe("a transaction backs one tip only", () => {
     expect(await run(onBase, settings)).toMatchObject({ success: true, commentUpdate: { tip: { chainId: 8453 } } });
     community.landedSignatures.add("base");
 
-    vi.setSystemTime((now + RECLAIM_AFTER_SECONDS * 10) * 1000);
+    vi.setSystemTime((now + HOLD_FALLBACK_SECONDS * 10) * 1000);
     const again = await makeRequest(tipper, { tip: { chainId: 8453, txHash: hash }, signature: "base-again" });
     expectFailure(await run(again, settings), /has already been used/);
   });

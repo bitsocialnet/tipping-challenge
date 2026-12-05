@@ -6,7 +6,8 @@ import type {
   ChallengeResultInput,
   CommunityChallengeSetting,
   GetChallengeArgsInput,
-  LocalCommunity
+  LocalCommunity,
+  ValidateChallengeSettingsArgsInput
 } from "./types.js";
 import {
   DEFAULT_MIN_CONFIRMATIONS,
@@ -124,13 +125,33 @@ const parseSettings = (challengeSettings: CommunityChallengeSetting | undefined)
 
 // Sync and no network, per pkc-js docs/protocol/challenge-authoring.md: it runs on every community start.
 // Takes the log pkc-js passes but writes nothing to it: a throw already reaches the owner as the edit's error.
+// pkc-js runs it on every create and edit, with the community as that edit leaves it, so the checks on
+// the community hold whichever of the two settings an edit changes.
 const validateChallengeSettings = ({
-  challengeSettings
-}: {
+  challengeSettings,
+  community
+}: Pick<ValidateChallengeSettingsArgsInput, "community" | "log"> & {
   challengeSettings: CommunityChallengeSetting;
-  log: ChallengeLog;
 }): void => {
   const publicOptions = challengeSettings.publicOptions ?? [];
+
+  // A community that replaces author identities serves each comment under an alias key, without
+  // author.wallets. A tip record names wallets the served comments do not prove, so no client can display
+  // it, and the tipper has paid for nothing.
+  if (community.features?.pseudonymityMode !== undefined) {
+    throw new Error(
+      `the tipping challenge cannot be used while features.pseudonymityMode is set ("${community.features.pseudonymityMode}"): the community serves comments without author.wallets, so a tip it accepted could never be displayed. Remove the tipping challenge or unset features.pseudonymityMode`
+    );
+  }
+
+  // pkc-js does not run a challenge for an author matched by one of its exclude items. Here that means a
+  // reply whose tip was already paid is accepted with no verification and no tip in its comment update,
+  // and no retry can change it. This challenge never prompts anyone, so there is nothing to be excused from.
+  if (challengeSettings.exclude !== undefined) {
+    throw new Error(
+      "exclude cannot be set on the tipping challenge: an excluded author skips verification, so a tip they paid is never recorded. Remove exclude from this challenge"
+    );
+  }
 
   // A client that cannot read the token list cannot offer a tip the community will accept, so
   // publication is required rather than the owner's call.
@@ -210,9 +231,23 @@ const sameAddress = (a: string | null | undefined, b: string | null | undefined)
 const USED_TX_CACHE_NAME = "tipping_challenge_v1_used_tx";
 
 // A claim that passed this challenge but whose publication never landed (another challenge rejected it,
-// the author gave up) must not burn the transaction forever. After this long without the claiming
-// publication showing up in the community's database, another publication may claim the transaction.
-const RECLAIM_AFTER_SECONDS = 15 * 60;
+// the author gave up) must not burn the transaction forever, and must not make the author wait either:
+// they have paid, and they can only publish again as a newly signed publication.
+//
+// So a transaction is held for the publication that claimed it only while that publication can still
+// land, which is while pkc-js has its challenge exchange open. pkc-js keeps the open exchanges in
+// community._inFlightPublicationExchanges, keyed by the publication's signature, from the request's
+// arrival until the publication is stored or the exchange has failed. The entry outlives this challenge's
+// own call, so a claim is never free while its publication is still on its way to the database.
+//
+// Used when pkc-js does not expose that map: a flat hold counted from the claim, long enough to outlast
+// any exchange.
+const HOLD_FALLBACK_SECONDS = 15 * 60;
+
+const getInFlightExchanges = (community: LocalCommunity): { has(signature: string): boolean } | undefined => {
+  const exchanges = (community as { _inFlightPublicationExchanges?: unknown })._inFlightPublicationExchanges;
+  return exchanges instanceof Map ? exchanges : undefined;
+};
 
 interface UsedTxRecord {
   // signature.signature of the publication that claimed the transaction
@@ -240,7 +275,11 @@ const isUsedTxRecord = (value: unknown): value is UsedTxRecord =>
   typeof (value as UsedTxRecord).signature === "string" &&
   typeof (value as UsedTxRecord).claimedAt === "number";
 
-// Binds every hash to the publication claiming it, or names the hash that another publication holds.
+// Binds every hash to the publication claiming it, or names the hash that another publication holds:
+// "landed" when that publication is in the community, "held" when it can still land. `heldUntil`, in
+// seconds, is known only for the fallback hold.
+type ClaimConflict = { conflict: string; state: "landed" } | { conflict: string; state: "held"; heldUntil?: number };
+
 const claimTransactions = ({
   community,
   chainId,
@@ -253,7 +292,7 @@ const claimTransactions = ({
   hashes: string[];
   publicationSignature: string;
   nowSeconds: number;
-}): Promise<{ conflict: string } | undefined> =>
+}): Promise<ClaimConflict | undefined> =>
   withClaimLock(async () => {
     const storage = (await community._pkc._createStorageLRU({
       cacheName: USED_TX_CACHE_NAME,
@@ -265,15 +304,22 @@ const claimTransactions = ({
     // The chain ID is part of the key: a hash on one chain says nothing about the same hash on another.
     const communityId = community.publicKey ?? community.address;
     const keyOf = (hash: string): string => `${communityId}\n${chainId}\n${hash}`;
+    const inFlightExchanges = getInFlightExchanges(community);
 
     for (const hash of hashes) {
       const record = await storage.getItem(keyOf(hash));
       if (!isUsedTxRecord(record) || record.signature === publicationSignature) continue;
 
-      const landed = community._dbHandler.queryCommentBySignatureEncoded(record.signature) !== undefined;
-      if (landed || nowSeconds - record.claimedAt < RECLAIM_AFTER_SECONDS) {
-        return { conflict: hash };
+      // Both reads are synchronous, so the claiming publication cannot land between them.
+      if (community._dbHandler.queryCommentBySignatureEncoded(record.signature) !== undefined) {
+        return { conflict: hash, state: "landed" };
       }
+      if (inFlightExchanges) {
+        if (inFlightExchanges.has(record.signature)) return { conflict: hash, state: "held" };
+        continue;
+      }
+      const heldUntil = record.claimedAt + HOLD_FALLBACK_SECONDS;
+      if (nowSeconds < heldUntil) return { conflict: hash, state: "held", heldUntil };
     }
 
     const record: UsedTxRecord = { signature: publicationSignature, claimedAt: nowSeconds };
@@ -646,6 +692,16 @@ const getChallenge = async ({
     publicationSignature: comment.signature.signature,
     nowSeconds
   });
+  if (claimResult?.state === "held") {
+    // Not a final answer, so it must not read like one: the author has paid, and the transaction is free
+    // again once the hold is over.
+    return reject(
+      `Transaction ${claimResult.conflict} is held for another publication that claimed it and has not landed yet. ` +
+        (claimResult.heldUntil !== undefined
+          ? `Unless that one lands, the transaction is free again at ${new Date(claimResult.heldUntil * 1000).toISOString()}. Publish again after that.`
+          : "Its challenge exchange is still open. Unless it lands, the transaction is free again as soon as that exchange ends. Publish again then.")
+    );
+  }
   if (claimResult) {
     return reject(
       `Transaction ${claimResult.conflict} has already been used for a tip in this community. A transaction can back one tip only.`
@@ -671,5 +727,5 @@ function ChallengeFileFactory({ challengeSettings }: { challengeSettings: Commun
   };
 }
 
-export { description, optionInputs, getChallenge, validateChallengeSettings, RECLAIM_AFTER_SECONDS };
+export { description, optionInputs, getChallenge, validateChallengeSettings, HOLD_FALLBACK_SECONDS };
 export default ChallengeFileFactory;

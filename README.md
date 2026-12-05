@@ -104,7 +104,7 @@ The verified result is written to the comment update under `tip`. pkc-js keeps u
 
 So the challenge rejects any comment, post or reply, whose signed publication has a top-level `tip` field. This is checked first, with or without a claim, and before the settings or the chain are read. A claim sent along with it is not verified and its transaction is not marked as used.
 
-This does not replace the client rule in [Display verified tips only](#5-display-verified-tips-only). The challenge does not run for an author excused by an `exclude` rule, and it never saw comments published before it was configured.
+This does not replace the client rule in [Display verified tips only](#5-display-verified-tips-only): the challenge never saw comments published before it was configured.
 
 ### What a valid tip is
 
@@ -247,6 +247,8 @@ The claim does not name a token, so the rule for which transfer is the tip is pa
 
 `from` in rule 2 is the sender in the event. It need not be the wallet that sent the transaction, but both must be wallets of the tipper: [the tipper sends every claimed transaction](#who-sends-the-transaction). So a tipper with two proven wallets can move a token out of one with a `transferFrom` sent by the other. A tip submitted by a relayer, a bundler or any other account does not verify.
 
+**In a transaction that carries both the tip and its fee, the client MUST put the tip's transfer first.** The two can be told apart by their receivers, except when `tipping/v1/feeRecipient` is also a wallet of the author being tipped, which is the normal case when a community's owner is tipped on their own comment. Both transfers then go from the tipper to the same address, and rule 2 takes the first one as the tip. The community node does not check the order and cannot: nothing in the transaction says which of the two the tipper meant. A batch that puts the fee first is read as a tip of the fee's amount with the real tip as its fee, or is rejected when the fee's amount is below `minAmount`.
+
 An ERC-20 `Transfer` has two indexed arguments and the amount in the data. An ERC-721 `Transfer` has three indexed arguments, the last being the token ID. An event of one shape on an entry of the other type is ignored.
 
 Native coin is recognised only as a **direct send**. Coin moved by an inner call of a batched transaction emits no event and is invisible to a standard RPC, so it cannot be verified. Supporting it is future work.
@@ -257,7 +259,7 @@ The fee is a second transfer, on the same chain ID, from any of the tipper's val
 
 | Fee is paid in | Where the challenge looks |
 |---|---|
-| An ERC-20 | A `Transfer` event of that token from one of the tipper's wallets to the fee recipient, in `feeTxHash` if given, else in `txHash`. It must be a different event from the tip itself |
+| An ERC-20 | A `Transfer` event of that token from one of the tipper's wallets to the fee recipient, in `feeTxHash` if given, else in `txHash`. It must be a different event from the tip itself. The order of the two in `txHash` is the client's to get right: see [Finding the tip](#finding-the-tip) |
 | The native coin | `feeTxHash` must be given and must differ from `txHash`. That transaction must be sent by one of the tipper's wallets to the fee recipient with a value of at least the fee |
 
 So an ERC-20 or ERC-721 tip can carry its fee in the same transaction only when the client builds a batch itself and the tipper's wallet sends it. Otherwise the fee is a separate transaction. A native coin fee is always its own transaction.
@@ -349,11 +351,14 @@ Proofs signed with the earlier draft string that does not name `walletAddress`, 
 - **Tipping is designed for a wallet inside the client.** The parent binding needs a suffix that a wallet's own send screen will not add, so a plain wallet app, an exchange withdrawal or a contract wallet cannot produce a verifiable tip. `tipping/v1` assumes the client holds the tipping wallet's key itself: the user funds that wallet from another one, and the client builds and sends every tip. Sending through a separate connected wallet, such as MetaMask, is out of scope for v1. No rule rejects such a transaction when the wallet sends the data unchanged, but that path is not designed for or tested. See [Future work](#future-work).
 - **No sponsored gas.** [The tipper sends every claimed transaction](#who-sends-the-transaction), so the tipper's wallet needs the chain's native coin for gas, even for an ERC-20 or ERC-721 tip. Relayers, paymasters and ERC-4337 bundlers cannot submit a tip.
 - **A tip payment is recognisable on chain.** The suffix marks the transaction as a tip, whether or not the community shows it. Anyone who holds a comment's CID can hash it and match the payment to that comment, even when the reply was rejected or the tip is hidden.
-- **Communities that hide authors.** Tipping does not work in a community that replaces author identities (`features.pseudonymityMode`). Such a community stores and serves each comment under an alias key and without `author.wallets`, so a comment there has no proven wallet: a client that follows [step 1](#1-find-out-whether-the-community-accepts-tips) offers no tip, and the challenge rejects a tip paid to the author's real wallet. The node does not refuse to save the challenge on such a community. Three things stand in the way of supporting it in v1:
-  - **The recipient has no wallet.** The node keeps the real public key and name of an aliased author, but not their `author.wallets`, so rule 6 of [What a valid tip is](#what-a-valid-tip-is) always rejects. The tipper's side is not the problem: the challenge runs on the original request, before the alias is applied, so it sees the tipper's own `author.wallets`.
+- **Communities that hide authors.** Tipping does not work in a community that replaces author identities (`features.pseudonymityMode`), and the community node refuses to combine the two: an edit that leaves a community with both the tipping challenge and `pseudonymityMode` is rejected, whichever of the two it changes. Such a community stores and serves each comment under an alias key and without `author.wallets`, so a comment there has no proven wallet, and a tip it accepted could not be displayed by any client.
+
+  The refusal is wider than the problem. Such a community keeps the identity of its owner, admins and moderators, so a tip from one of them to another would verify and display. It is refused with the rest, because a tip from a regular author to one of them would pass every check and then be served under an alias key, where the check in [Display verified tips only](#5-display-verified-tips-only) fails in every client. A client SHOULD still not offer a tip in a community that has `features.pseudonymityMode` set: another implementation of this contract may not refuse it.
+
+  Three things stand in the way of supporting it in v1:
+  - **An aliased recipient has no wallet.** The node keeps the real public key and name of an aliased author, but not their `author.wallets`, so rule 6 of [What a valid tip is](#what-a-valid-tip-is) always rejects. The tipper's side is not the problem: the challenge runs on the original request, before the alias is applied, so it sees the tipper's own `author.wallets`.
   - **The self-tip check would compare the wrong key.** The parent comment is signed by the alias key, so rule 4 would not catch an author tipping themselves.
   - **A fix would cost what the contract promises.** The community could publish a receiving address for each aliased comment, but a [wallet proof](#wallet-proofs) is signed against the author's real key, which readers never see. No client could check that the address came from the author, so the community could intercept a tip. The verified result also names the transaction, and the transaction shows both wallets, so one wallet used under several aliases ties those aliases together.
-- **Excluded authors.** An author excused from this challenge by an `exclude` rule skips verification. No verified result is written for their reply, so a tip they paid does not show. The check that [a comment cannot carry `tip`](#a-comment-cannot-carry-tip) is skipped for them too, which is why clients read the comment update only.
 
 ## For UI client developers
 
@@ -506,9 +511,9 @@ await walletClient.sendTransaction({
 - **Send every transaction from one of the user's proven wallets.** Do not hand it to a relayer, a paymaster or an ERC-4337 bundler: [the tipper must be the sender](#who-sends-the-transaction). The wallet therefore needs native coin for gas.
 - **Simulate the tip and the fee transaction before sending either** (`eth_estimateGas` or `eth_call`, with the suffix in place). A receiver with code, or a token contract that rejects trailing calldata, makes the transaction revert, and simulating shows that before any money moves.
 - **Check that the balance covers both.** Each simulation runs against the balance as it is now, so two that pass separately can still fail in sequence. Before sending, check that the wallet holds the tip plus the fee, and native coin for the gas of both.
-- **Send the fee first, then the tip.** Send both without waiting for the fee to be mined in between; then wait for both before publishing the claim. From the same wallet, the fee takes the lower nonce. The fee may also come from another of the user's proven wallets, for example when the tip asset and the fee token are held in different ones; the nonces are then independent, so send the fee first and the tip right after. For a token fee, also check that the receipt holds the fee `Transfer`: some tokens return `false` instead of reverting, so the transaction succeeds and nothing moves. Simulation is a check, not a guarantee: the chain can change between the simulation and the send.
+- **As two transactions, send the fee first, then the tip.** Send both without waiting for the fee to be mined in between; then wait for both before publishing the claim. From the same wallet, the fee takes the lower nonce. The fee may also come from another of the user's proven wallets, for example when the tip asset and the fee token are held in different ones; the nonces are then independent, so send the fee first and the tip right after. For a token fee, also check that the receipt holds the fee `Transfer`: some tokens return `false` instead of reverting, so the transaction succeeds and nothing moves. Simulation is a check, not a guarantee: the chain can change between the simulation and the send.
 - **A failed fee can be sent again.** If the fee fails, the tip is already out and is not claimable yet: send a new fee transaction, ending with the same suffix, and put its hash in `feeTxHash` before publishing. If the fee transaction is dropped or stuck, which also holds up the tip behind it, replace it at the same nonce with a higher gas price.
-- A fee in the same transaction as the tip needs a batch that the client builds itself and the user's wallet sends, and the outer call must still end with the suffix. Otherwise send the fee as its own transaction, ending with the suffix, and put its hash in `feeTxHash`.
+- A fee in the same transaction as the tip needs a batch that the client builds itself and the user's wallet sends, and the outer call must still end with the suffix. **Inside a batch the order is the other way round: the tip's transfer first, then the fee's.** [The first matching transfer is the tip](#finding-the-tip), and when the fee recipient is also the author being tipped nothing else tells the two apart. Otherwise send the fee as its own transaction, ending with the suffix, and put its hash in `feeTxHash`.
 - A native coin tip and a native coin fee are always two direct sends.
 - Do not append anything after the suffix, such as an ERC-8021 builder code.
 
@@ -545,7 +550,11 @@ const reply = await pkc.createComment({
 });
 ```
 
-If the publication is rejected for an unrelated reason, publish **the same signed publication** again, with the same pre-answer. A transaction is held for the publication that first claimed it, and released for another publication only after 15 minutes without the first one landing.
+If the publication is rejected for an unrelated reason, publish **the same signed publication** again, with the same pre-answer. A transaction is held for the publication that first claimed it, and that publication can always claim it again.
+
+A community rejects a publication whose `timestamp` is more than five minutes from its clock, so the same signed publication can be sent again for five minutes only. After that the client has to sign a new reply, and a new reply is another publication. It is accepted as soon as the first one can no longer land. Until then it is rejected with a message that says the transaction is held. Publish again a little later, and sign the reply again when the rejected one has become older than five minutes: sign just before publishing, not before waiting. The payment is not lost.
+
+The hold lasts exactly as long as the first publication can still land, which is while the community has its challenge exchange open. A reply that failed another challenge has no open exchange, and its transaction is free at once. A reply that was asked a challenge and never answered keeps its exchange open until pkc-js gives up on it, 10 minutes today. A node whose pkc-js does not report its open exchanges holds the transaction for 15 minutes from the claim instead, and its message gives the time. A transaction whose first publication did land is never released, and that rejection says the transaction has already been used.
 
 ### 5. Display verified tips only
 
@@ -558,7 +567,7 @@ Do not display from the author's claim. In a community that does not run this ch
 
 The claim is not stored with the reply. The verified result sits at the top level of the comment update, so read it from there: `comment.raw.commentUpdate?.tip`. `raw.commentUpdate` is missing until the first update arrives, and a missing update means no verified tip. A comment loaded from a page carries `raw` too.
 
-**Do not read `comment.tip`.** pkc-js copies unknown fields of the signed comment onto the `Comment` instance as well, so when the comment update has no `tip`, `comment.tip` is whatever the author signed. The challenge [rejects a comment that carries `tip`](#a-comment-cannot-carry-tip), but it does not run for an author excused by an `exclude` rule, and it never saw comments published before it was configured. Only the comment update is written by the community.
+**Do not read `comment.tip`.** pkc-js copies unknown fields of the signed comment onto the `Comment` instance as well, so when the comment update has no `tip`, `comment.tip` is whatever the author signed. The challenge [rejects a comment that carries `tip`](#a-comment-cannot-carry-tip), but it never saw comments published before it was configured. Only the comment update is written by the community.
 
 Before displaying a tip, verify the wallets it names: `tip.from` must be the address of a valid `author.wallets` entry of the reply's author, and `tip.to` the address of a valid entry of the tipped comment's author. That check needs no network.
 
@@ -568,7 +577,7 @@ To show a total on a comment, sum the verified tips of its loaded replies, per `
 
 ## Installation
 
-The challenge runs on the community node. The node needs pkc-js 0.0.165 or later, which passes the challenge the logger it writes to, and Node.js 22.19 or later, which is what pkc-js requires. The package is ESM-only. Install it in one of the ways below, then set it on the community as [Configuration](#configuration) describes.
+The challenge runs on the community node. The node needs pkc-js 0.0.171 or later, which shows the challenge the community when its settings are checked, and Node.js 22.19 or later, which is what pkc-js requires. The package is ESM-only. Install it in one of the ways below, then set it on the community as [Configuration](#configuration) describes.
 
 ### With bitsocial-cli
 
@@ -703,8 +712,12 @@ Every endpoint must report the chain ID it is listed under. The node checks this
 
 Chain IDs with a built-in public RPC: 1 (Ethereum), 10 (OP Mainnet), 56 (BNB Smart Chain), 100 (Gnosis), 137 (Polygon), 250 (Fantom), 324 (ZKsync Era), 8453 (Base), 42161 (Arbitrum One), 42220 (Celo), 43114 (Avalanche), 59144 (Linea), 81457 (Blast), 534352 (Scroll). Those endpoints are shared and rate-limited, so setting your own is recommended.
 
+**Do not set `exclude` on this challenge.** pkc-js does not run a challenge for an author that one of its `exclude` items matches. Here that would accept the author's reply with no verification and no `tip` in its comment update, after the payment was made. The challenge never prompts anyone, so there is nothing to excuse an author from.
+
 Settings are checked when they are saved. The edit is rejected when:
 
+- `exclude` is set on the challenge;
+- the community has `features.pseudonymityMode` set, or the edit sets it: see [Communities that hide authors](#known-gaps);
 - `tipping/v1/tokens` is not in `publicOptions`, or the list is malformed;
 - a token has a fee and `tipping/v1/feeRecipient` is missing, is not an address, or is not in `publicOptions`;
 - `tipping/v1/feeRecipient` is set but no token has a fee;

@@ -331,6 +331,22 @@ describe("the community record", () => {
     expect(JSON.stringify(community.challenges)).not.toContain(chainRpcUrl);
   });
 
+  // pkc-js does not run a challenge for an author its exclude matches, so that author's paid tip would be
+  // accepted unverified and never recorded.
+  it("refuses to save exclude on the challenge", async () => {
+    const current = community.settings?.challenges?.[0] as Record<string, unknown>;
+    const excluding = { ...current, exclude: [{ roles: ["moderator"] }] };
+    const error = await community
+      .edit({ settings: { ...community.settings, challenges: [excluding] } } as Parameters<Community["edit"]>[0])
+      .then(
+        () => undefined,
+        (e: unknown) => e as { details?: unknown }
+      );
+    // pkc-js wraps the challenge's own message in the details of its error.
+    expect(JSON.stringify(error?.details)).toContain("exclude cannot be set on the tipping challenge");
+    expect(community.settings?.challenges?.[0]?.exclude).toBeUndefined();
+  });
+
   it("refuses to save a token list that breaks the contract", async () => {
     const current = community.settings?.challenges?.[0] as { options: Record<string, string> };
     const broken = { ...current, options: { ...current.options, "tipping/v1/tokens": JSON.stringify([{ chainId: "1", type: "native" }]) } };
@@ -528,23 +544,52 @@ describe("a comment that carries its own tip field", () => {
 });
 
 describe("a community that hides authors", () => {
-  // The community replaces each author's identity with an alias: the comment it stores and serves has the
-  // alias's key and no author.wallets. So there is no proven wallet to tip, for a client or for the challenge.
-  it("offers no wallet to tip, and rejects a tip paid to the author's real wallet", async () => {
-    const hidden = await createTippingCommunity({ pseudonymityMode: "per-author" });
-    const recipient = await createAuthor();
-    const tipper = await createAuthor();
-    const post = await createPost(recipient, hidden);
+  // Such a community replaces each author's identity with an alias: the comment it stores and serves has
+  // the alias's key and no author.wallets, so a tip it accepted could never be displayed. pkc-js runs the
+  // challenge's settings check on every edit, with the community as the edit leaves it, so the two settings
+  // cannot be combined in either order.
+  // Built when a test runs: the token list and the chain's URL are set up in beforeAll.
+  const tippingChallenge = (): Record<string, unknown> => ({
+    name: CHALLENGE_NAME,
+    options: {
+      "tipping/v1/tokens": JSON.stringify(tokens),
+      "tipping/v1/feeRecipient": feeRecipient,
+      rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
+    },
+    publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient"]
+  });
+  const editError = (target: Community, edit: Record<string, unknown>): Promise<{ details?: unknown } | undefined> =>
+    target.edit(edit as Parameters<Community["edit"]>[0]).then(
+      () => undefined,
+      (e: unknown) => e as { details?: unknown }
+    );
+  const refusal = "the tipping challenge cannot be used while features.pseudonymityMode is set";
 
-    // What a client sees: no wallets, so by the README it offers no tip.
-    expect((post.author as { wallets?: unknown }).wallets).toBeUndefined();
-    expect(post.signature?.publicKey).not.toBe(recipient.signer.publicKey);
+  it("refuses to hide authors in a community that runs the tipping challenge", async () => {
+    const created = await pkc.createCommunity({});
+    await created.edit({ settings: { ...created.settings, challenges: [tippingChallenge()] } } as Parameters<Community["edit"]>[0]);
 
-    // A tipper who pays the real wallet anyway gets no tip shown.
-    const claim = await tipNative(tipper, recipient.account.address, 1000n, post.cid as string);
-    const result = await publish(await createReply(tipper, post, claim, { target: hidden }));
-    expect(result.success).toBe(false);
-    expect(result.why).toContain("The author being tipped has no valid author.wallets entry");
+    const error = await editError(created, { features: { pseudonymityMode: "per-author" } });
+    expect(JSON.stringify(error?.details)).toContain(refusal);
+    expect(created.features?.pseudonymityMode).toBeUndefined();
+  });
+
+  it("refuses to add the tipping challenge to a community that hides authors", async () => {
+    const created = await pkc.createCommunity({});
+    await created.edit({ features: { pseudonymityMode: "per-author" } } as Parameters<Community["edit"]>[0]);
+
+    const error = await editError(created, { settings: { ...created.settings, challenges: [tippingChallenge()] } });
+    expect(JSON.stringify(error?.details)).toContain(refusal);
+    expect((created.settings?.challenges ?? []).some((challenge) => challenge.name === CHALLENGE_NAME)).toBe(false);
+  });
+
+  it("refuses an edit that sets both at once", async () => {
+    const created = await pkc.createCommunity({});
+    const error = await editError(created, {
+      features: { pseudonymityMode: "per-reply" },
+      settings: { ...created.settings, challenges: [tippingChallenge()] }
+    });
+    expect(JSON.stringify(error?.details)).toContain(refusal);
   });
 });
 
@@ -596,6 +641,78 @@ describe("a transaction backs one tip only", () => {
     const second = await publish(await createReply(tipper, post, claim));
     expect(second.success).toBe(false);
     expect(second.why).toContain("already been used");
+  });
+
+  // A reply that passes the tipping challenge and is still answering another one can still land, so the
+  // transaction is held for it. Once its exchange has ended without it landing, the transaction is free at
+  // once: the author has paid, and can only publish again as a newly signed reply.
+  it("holds a transaction while the reply that claimed it can still land, and frees it when that reply fails", async () => {
+    const created = await pkc.createCommunity({});
+    await created.edit({
+      settings: {
+        ...created.settings,
+        challenges: [
+          {
+            name: CHALLENGE_NAME,
+            options: {
+              "tipping/v1/tokens": JSON.stringify(tokens),
+              "tipping/v1/feeRecipient": feeRecipient,
+              rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
+            },
+            publicOptions: ["tipping/v1/tokens", "tipping/v1/feeRecipient"]
+          },
+          { name: "question", options: { question: "What is the password?", answer: "right" } }
+        ]
+      }
+    } as Parameters<Community["edit"]>[0]);
+    await startCommunity(created);
+
+    const recipient = await createAuthor();
+    const tipper = await createAuthor();
+    const replyWith = (parent: Comment, answers: Record<string, string>): Promise<Comment> =>
+      pkc.createComment({
+        communityAddress: created.address,
+        signer: tipper.signer,
+        author: { wallets: tipper.wallets },
+        parentCid: parent.cid,
+        postCid: parent.cid,
+        content: `reply ${Math.random()}`,
+        challengeRequest: { challengeAnswers: answers }
+      } as Parameters<PKCInstance["createComment"]>[0]);
+
+    const post = await pkc.createComment({
+      communityAddress: created.address,
+      signer: recipient.signer,
+      author: { wallets: recipient.wallets },
+      title: `post ${Math.random()}`,
+      content: "a post worth tipping",
+      challengeRequest: { challengeAnswers: { "1": "right" } }
+    } as Parameters<PKCInstance["createComment"]>[0]);
+    const posted = await publish(post);
+    expect(posted, posted.why).toMatchObject({ success: true });
+
+    const claim = JSON.stringify(await tipNative(tipper, recipient.account.address, 1000n, post.cid as string));
+
+    // The first reply passes the tipping challenge and is asked the question. Its exchange stays open.
+    const first = await replyWith(post, { "0": claim });
+    const asked = new Promise<void>((resolve) => first.once("challenge", () => resolve()));
+    const firstResult = publish(first);
+    await asked;
+
+    const second = await publish(await replyWith(post, { "0": claim, "1": "right" }));
+    expect(second.success).toBe(false);
+    expect(second.why).toContain("is held for another publication");
+    expect(second.why).toContain("free again as soon as that exchange ends");
+    expect(second.why).not.toContain("already been used");
+
+    // The first reply fails the question, so it does not land and its exchange ends.
+    await first.publishChallengeAnswers({ challengeAnswers: { "1": "wrong" } });
+    expect((await firstResult).success).toBe(false);
+
+    const third = await replyWith(post, { "0": claim, "1": "right" });
+    const thirdResult = await publish(third);
+    expect(thirdResult, thirdResult.why).toMatchObject({ success: true });
+    expect(await readTip(third.cid as string)).toMatchObject({ amount: "1000" });
   });
 
   it("still rejects it after the node restarts", async () => {

@@ -251,13 +251,16 @@ export interface FakeCommunity {
   comments: Map<string, unknown>;
   landedSignatures: Set<string>;
   storage: Map<string, unknown>;
+  // Signatures of the publications whose challenge exchange pkc-js still has open. Left unset, the
+  // community exposes no such map and the challenge uses its fallback hold.
+  inFlightSignatures?: Set<string>;
   asCommunity(): GetChallengeArgsInput["community"];
 }
 
 export const makeCommunity = (publicKey = "12D3KooWCommunityOne", storage = new Map<string, unknown>()): FakeCommunity => {
   const comments = new Map<string, unknown>();
   const landedSignatures = new Set<string>();
-  const fake = {
+  const fake: FakeCommunity = {
     publicKey,
     address: "community.bso",
     comments,
@@ -267,6 +270,9 @@ export const makeCommunity = (publicKey = "12D3KooWCommunityOne", storage = new 
       ({
         publicKey,
         address: "community.bso",
+        ...(fake.inFlightSignatures !== undefined
+          ? { _inFlightPublicationExchanges: new Map([...fake.inFlightSignatures].map((signature) => [signature, Promise.resolve()])) }
+          : {}),
         _dbHandler: {
           queryComment: (cid: string) => comments.get(cid),
           queryCommentBySignatureEncoded: (signature: string) =>

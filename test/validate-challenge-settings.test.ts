@@ -16,8 +16,13 @@ const FEE_RECIPIENT = "0x1111111111111111111111111111111111111111";
 const native: TipToken = { chainId: 1, type: "native" };
 const usdcWithFee: TipToken = { chainId: 1, type: "erc20", address: USDC, fee: { percent: "2.5" } };
 
-const validate = (params: Parameters<typeof buildSettings>[0]) => () =>
-  validateChallengeSettings({ challengeSettings: buildSettings(params), log: makeLog() });
+type ValidationCommunity = Parameters<typeof validateChallengeSettings>[0]["community"];
+// The community as pkc-js passes it to the hook: the state the create or edit leaves it in.
+const communityWith = (features?: Record<string, unknown>): ValidationCommunity =>
+  ({ ...(features ? { features } : {}) }) as unknown as ValidationCommunity;
+
+const validate = (params: Parameters<typeof buildSettings>[0], community = communityWith()) => () =>
+  validateChallengeSettings({ challengeSettings: buildSettings(params), community, log: makeLog() });
 
 describe("factory", () => {
   it("returns the challenge file without throwing, even for settings that would not validate", () => {
@@ -51,6 +56,30 @@ describe("validateChallengeSettings", () => {
 
   it("accepts a list with a fee and a published fee recipient", () => {
     expect(validate({ tokens: [native, usdcWithFee], feeRecipient: FEE_RECIPIENT })).not.toThrow();
+  });
+
+  // pkc-js skips a challenge for an author matched by an exclude item, so their paid tip is never recorded.
+  it("refuses exclude, whatever it matches", () => {
+    const withExclude = (exclude: unknown) => () =>
+      validateChallengeSettings({
+        challengeSettings: { ...buildSettings({ tokens: [native] }), exclude } as Parameters<typeof validateChallengeSettings>[0]["challengeSettings"],
+        community: communityWith(),
+        log: makeLog()
+      });
+    expect(withExclude([{ roles: ["moderator"] }])).toThrow(/exclude cannot be set on the tipping challenge/);
+    expect(withExclude([{ publicationType: { vote: true } }])).toThrow(/exclude cannot be set/);
+    expect(withExclude([])).toThrow(/exclude cannot be set/);
+  });
+
+  // Such a community serves comments without author.wallets, so no client could display the tip.
+  it("refuses a community that replaces author identities, in every mode", () => {
+    for (const pseudonymityMode of ["per-post", "per-reply", "per-author"]) {
+      expect(validate({ tokens: [native] }, communityWith({ pseudonymityMode }))).toThrow(
+        /cannot be used while features\.pseudonymityMode is set/
+      );
+    }
+    expect(validate({ tokens: [native] }, communityWith({ pseudonymityMode: undefined }))).not.toThrow();
+    expect(validate({ tokens: [native] }, communityWith({ noUpvotes: true }))).not.toThrow();
   });
 
   it("requires the token list to be published", () => {

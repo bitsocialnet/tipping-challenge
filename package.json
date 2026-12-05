@@ -66,7 +66,7 @@
     "vitest": "4.1.12"
   },
   "peerDependencies": {
-    "@pkcprotocol/pkc-js": ">=0.0.165"
+    "@pkcprotocol/pkc-js": ">=0.0.171"
   },
   "peerDependenciesMeta": {
     "@pkcprotocol/pkc-js": {
