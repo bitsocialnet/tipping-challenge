@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.4.0](https://github.com/bitsocialnet/tipping-challenge/compare/v0.3.3...v0.4.0) (2026-12-05)
+
+### ⚠ BREAKING CHANGES
+
+* requires pkc-js 0.0.171 or later, the first version that
+passes the community to validateChallengeSettings. An edit that leaves a
+community with both the tipping challenge and features.pseudonymityMode
+is rejected.
+
+### Features
+
+* refuse the tipping challenge in a community that hides authors ([4b69a4a](https://github.com/bitsocialnet/tipping-challenge/commit/4b69a4adc55d4c98159adac6551af06ca6f7156b)), closes [#27](https://github.com/bitsocialnet/tipping-challenge/issues/27)
+
+### Bug Fixes
+
+* hold a transaction only while its first publication can still land ([e2164ae](https://github.com/bitsocialnet/tipping-challenge/commit/e2164aeddd6a3252321aed4fe589c0d9c2bbf1d3)), closes [#26](https://github.com/bitsocialnet/tipping-challenge/issues/26)
+* hold a transaction only while its first publication's exchange is open ([4999ab4](https://github.com/bitsocialnet/tipping-challenge/commit/4999ab415bb104d4a607c7c93547a40face06741)), closes [#26](https://github.com/bitsocialnet/tipping-challenge/issues/26)
+* refuse exclude on the tipping challenge ([e596fcb](https://github.com/bitsocialnet/tipping-challenge/commit/e596fcbd35eade4fd74404934a1dfdc86184cac2)), closes [#28](https://github.com/bitsocialnet/tipping-challenge/issues/28)
+
 ## [0.3.3](https://github.com/bitsocialnet/tipping-challenge/compare/v0.3.2...v0.3.3) (2026-12-03)
 
 ### Bug Fixes
