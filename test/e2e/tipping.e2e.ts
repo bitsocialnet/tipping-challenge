@@ -31,7 +31,7 @@ import {
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
-import tippingChallenge from "../../src/index.js";
+import tippingChallenge, { defaultOptions, defaultPublicOptions } from "../../src/index.js";
 import { compileTestTokens } from "./contracts.js";
 import { E2E_CHAIN_ID } from "./global-setup.js";
 
@@ -453,6 +453,35 @@ describe("the community record", () => {
       community.edit({ settings: { ...community.settings, challenges: [broken] } } as Parameters<Community["edit"]>[0])
     ).rejects.toThrow();
     expect(JSON.parse((community.challenges ?? [])[0]?.publicOptions?.["tipping/v1/tokens"] as string)).toEqual(tokens);
+  });
+});
+
+describe("the default setup", () => {
+  // "With pkc-js, without RPC" in the README: the exported defaults, with the owner's own fee added as the
+  // second fee of each entry. Nothing is read from a chain when settings are saved, and chain ID 1 has a
+  // built-in RPC, so a real community takes the edit as it is.
+  it("is saved by a real community and published for clients to read", async () => {
+    const owner = privateKeyToAccount(generatePrivateKey()).address;
+    const withOwner = (JSON.parse(defaultOptions["tipping/v1/tokens"] as string) as TokenEntry[]).map((token) => ({
+      ...token,
+      fees: { ...token.fees, [owner]: { percent: "2.5" } }
+    }));
+    const created = await pkc.createCommunity({});
+    await created.edit({
+      settings: {
+        ...created.settings,
+        challenges: [{ name: CHALLENGE_NAME, options: { ...defaultOptions, "tipping/v1/tokens": JSON.stringify(withOwner) }, publicOptions: defaultPublicOptions }]
+      }
+    } as Parameters<Community["edit"]>[0]);
+
+    const published = JSON.parse((created.challenges ?? [])[0]?.publicOptions?.["tipping/v1/tokens"] as string) as TokenEntry[];
+    expect(published).toEqual(withOwner);
+    expect(published.map((token) => Object.keys(token.fees ?? {}).length)).toEqual([2, 2]);
+    // What a client computes from it: 2.5% to each recipient of the native entry, on its smallest tip.
+    expect(getOwedFees(published[0] as TokenEntry, BigInt(published[0]?.minAmount as string)).map((fee) => fee.amount)).toEqual([
+      2_500_000_000_000n,
+      2_500_000_000_000n
+    ]);
   });
 });
 
