@@ -30,6 +30,13 @@ describe("the default config", () => {
     expect(Object.keys(defaultOptions)).toEqual(["tipping/v1/tokens"]);
   });
 
+  // The README's setup parses the option without a cast. This line fails to compile if the exported type
+  // loses the key and the value becomes `string | undefined`.
+  it("keeps the token list's key in its type", () => {
+    const raw: string = defaultOptions["tipping/v1/tokens"];
+    expect(JSON.parse(raw)).toHaveLength(2);
+  });
+
   it("accepts native ETH and $BSO on Ethereum mainnet, each with a 2.5% fee", () => {
     expect(tokens).toEqual([
       { chainId: 1, type: "native", minAmount: "100000000000000", fees: { [FEE_FORWARDER]: { percent: "2.5" } } },
@@ -38,7 +45,7 @@ describe("the default config", () => {
   });
 
   it("writes its addresses with a valid checksum", () => {
-    const written = JSON.parse(defaultOptions["tipping/v1/tokens"] as string) as { address?: string; fees: Record<string, unknown> }[];
+    const written = JSON.parse(defaultOptions["tipping/v1/tokens"]) as { address?: string; fees: Record<string, unknown> }[];
     for (const address of [...written.flatMap((token) => Object.keys(token.fees)), ...written.flatMap((token) => token.address ?? [])]) {
       expect(getAddress(address)).toBe(address);
     }
@@ -56,7 +63,7 @@ describe("the default config", () => {
   // What the README's setup does: the owner's own fee goes in as the second fee of each entry.
   it("is still accepted with an owner's fee added to each entry", () => {
     const owner = "0xcccccccccccccccccccccccccccccccccccc0001";
-    const withOwner = (JSON.parse(defaultOptions["tipping/v1/tokens"] as string) as TipToken[]).map((token) => ({
+    const withOwner = (JSON.parse(defaultOptions["tipping/v1/tokens"]) as TipToken[]).map((token) => ({
       ...token,
       fees: { ...token.fees, [owner]: { percent: "2.5" } }
     }));
@@ -73,13 +80,13 @@ describe("the default config", () => {
       .settings.challenges[0];
     expect(challenge?.publicOptions).toEqual(defaultPublicOptions);
 
-    const exported = JSON.parse(defaultOptions["tipping/v1/tokens"] as string) as TipToken[];
+    const exported = JSON.parse(defaultOptions["tipping/v1/tokens"]) as TipToken[];
     const withOwner = exported.map((token) => ({ ...token, fees: { ...token.fees, "0xYOUR_ADDRESS": { percent: "2.5" } } }));
     expect(JSON.parse(challenge?.options["tipping/v1/tokens"] as string)).toEqual(withOwner);
   });
 
   it("is refused while the owner's address is still the README's placeholder", () => {
-    const withPlaceholder = (JSON.parse(defaultOptions["tipping/v1/tokens"] as string) as TipToken[]).map((token) => ({
+    const withPlaceholder = (JSON.parse(defaultOptions["tipping/v1/tokens"]) as TipToken[]).map((token) => ({
       ...token,
       fees: { ...token.fees, "0xYOUR_ADDRESS": { percent: "2.5" } }
     }));
