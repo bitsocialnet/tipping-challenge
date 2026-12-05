@@ -556,7 +556,7 @@ function getOwedFees(token, amount) {
   Each amount is the least the community accepts, and paying more is allowed.
 - **Do not send a tip for which a fee comes to `0n`.** The community rejects it, and the tip has reached the recipient by then. Tell the user that the tip is too small.
 - **Do not send a tip to an address that is the recipient of a fee of the token entry.** The wallet picked in step 2 never is.
-- **Pay a fee to the zero address with `burn(uint256)`** on the token contract, followed by the suffix. Many tokens revert on a `transfer` to the zero address.
+- **Pay an ERC-20 fee to the zero address with `burn(uint256)`** on the token contract, followed by the suffix. Many tokens revert on a `transfer` to the zero address. This is for a fee paid in an ERC-20 only, which is one whose `feeToken` is set. A fee in the native coin to the zero address is a direct send like any other native fee, and the coin sent there cannot be recovered.
 - **End every transaction with the [parent binding](#the-parent-binding)**, built from the `cid` of the comment being tipped. The tip transaction and every fee transaction need it. A wallet's own send screen will not add it, so the client builds and sends the transaction itself, from the wallet it holds for the user. For example with viem:
 
 ```js
