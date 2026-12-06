@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.1](https://github.com/bitsocialnet/tipping-challenge/compare/v0.6.0...v0.6.1) (2026-12-06)
+
+### Features
+
+* list tipping/v1/minConfirmations as public in the default setup ([2e0be6d](https://github.com/bitsocialnet/tipping-challenge/commit/2e0be6dc73148510f2d87b15dc8e5637e6cf1f8b))
+
+### Bug Fixes
+
+* refuse an empty tipping/v1/minConfirmations when settings are saved ([bbfa362](https://github.com/bitsocialnet/tipping-challenge/commit/bbfa3628984645e6922e311346f2caaa2dbdf562)), closes [#50](https://github.com/bitsocialnet/tipping-challenge/issues/50)
+
 ## [0.6.0](https://github.com/bitsocialnet/tipping-challenge/compare/v0.5.0...v0.6.0) (2026-12-06)
 
 ### ⚠ BREAKING CHANGES
