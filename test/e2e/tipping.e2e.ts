@@ -216,10 +216,51 @@ const publish = (comment: Comment): Promise<PublishResult> =>
     });
   });
 
-// "Find out whether the community accepts tips" and "Wait, then publish": the claim goes under the index of
-// the challenge whose publicOptions carry the token list.
+// "Find out whether the community accepts tips": the tipping challenge is the first challenge that has the
+// key, whatever its value.
+type PublishedChallenge = { publicOptions?: Record<string, string> };
+const hasTokenList = (challenge: PublishedChallenge): boolean =>
+  challenge.publicOptions != null && "tipping/v1/tokens" in challenge.publicOptions;
+
+// Chain ID to the confirmations a claimed transaction needs there. Returns undefined when the option is
+// present and not valid: the community accepts no tips then.
+const parseMinConfirmations = (raw: string | undefined, tokenList: { chainId: number }[]): Record<string, number> | undefined => {
+  if (raw === undefined) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  for (const [key, value] of Object.entries(parsed)) {
+    const isChainIdOfTheList = /^[1-9][0-9]*$/.test(key) && tokenList.some((token) => String(token.chainId) === key);
+    if (!isChainIdOfTheList || !Number.isInteger(value) || (value as number) < 1) return undefined;
+  }
+  return parsed as Record<string, number>;
+};
+
+// Returns undefined when the community accepts no tips.
+const getTippingConfig = (target: {
+  challenges?: PublishedChallenge[];
+}): { challengeIndex: number; tokens: TokenEntry[]; minConfirmations: Record<string, number> } | undefined => {
+  const challengeIndex = (target.challenges ?? []).findIndex(hasTokenList);
+  if (challengeIndex === -1) return undefined;
+  const publicOptions = (target.challenges as PublishedChallenge[])[challengeIndex]?.publicOptions as Record<string, string>;
+  try {
+    const tokenList: unknown = JSON.parse(publicOptions["tipping/v1/tokens"] as string);
+    if (!Array.isArray(tokenList)) return undefined;
+    const minConfirmations = parseMinConfirmations(publicOptions["tipping/v1/minConfirmations"], tokenList);
+    if (minConfirmations === undefined) return undefined;
+    return { challengeIndex, tokens: tokenList as TokenEntry[], minConfirmations };
+  } catch {
+    return undefined;
+  }
+};
+
+// "Wait, then publish": the claim goes under the tipping challenge's index.
 const getChallengeIndex = (target: Community = community): number =>
-  (target.challenges ?? []).findIndex((challenge) => challenge.publicOptions?.["tipping/v1/tokens"]);
+  (getTippingConfig(target as unknown as { challenges?: PublishedChallenge[] }) as { challengeIndex: number }).challengeIndex;
 
 const createPost = async (author: Author, target: Community = community): Promise<Comment> => {
   const post = await pkc.createComment({
@@ -250,7 +291,7 @@ const createReply = (
     ...(claim ? { challengeRequest: { challengeAnswers: { [String(getChallengeIndex(target))]: JSON.stringify(claim) } } } : {})
   } as Parameters<PKCInstance["createComment"]>[0]);
 
-// "Display verified tips only": the tip is read from the comment update, never from the comment.
+// "Read a tip record": the tip is read from the comment update, never from the comment.
 const readTip = async (cid: string): Promise<Record<string, unknown> | undefined> => {
   const loaded = await pkc.createComment({ cid });
   await loaded.update();
@@ -423,6 +464,33 @@ afterAll(async () => {
 });
 
 describe("the community record", () => {
+  it("gives a client the token list, the challenge's index and no confirmation numbers", () => {
+    expect(getTippingConfig(community as unknown as { challenges?: PublishedChallenge[] })).toEqual({
+      challengeIndex: 0,
+      tokens,
+      minConfirmations: {}
+    });
+  });
+
+  // What a client reads from a record that this package would not have saved.
+  it("gives a client no tipping config when the first challenge with the key is not valid", () => {
+    const list = JSON.stringify([{ chainId: 1, type: "native" }]);
+    const valid = { publicOptions: { "tipping/v1/tokens": list } };
+    const withConfirmations = (value: string) => ({
+      challenges: [{ publicOptions: { "tipping/v1/tokens": list, "tipping/v1/minConfirmations": value } }]
+    });
+    expect(getTippingConfig({})).toBeUndefined();
+    expect(getTippingConfig({ challenges: [{}, valid] })).toMatchObject({ challengeIndex: 1 });
+    // A later challenge is never read, even when the first one's value is empty.
+    for (const first of ["", "{}", "not json"]) {
+      expect(getTippingConfig({ challenges: [{ publicOptions: { "tipping/v1/tokens": first } }, valid] }), first).toBeUndefined();
+    }
+    expect(getTippingConfig(withConfirmations('{"1":2}'))).toMatchObject({ minConfirmations: { "1": 2 } });
+    for (const invalid of ["", "x", "[]", '{"1":0}', '{"1":1.5}', '{"1":"2"}', '{"01":2}', '{"5":2}']) {
+      expect(getTippingConfig(withConfirmations(invalid)), invalid).toBeUndefined();
+    }
+  });
+
   it("publishes the token list, with each fee under its recipient, and keeps the RPC URLs private", () => {
     const challenge = (community.challenges ?? [])[getChallengeIndex()] as { publicOptions?: Record<string, string> };
     expect(JSON.parse(challenge.publicOptions?.["tipping/v1/tokens"] as string)).toEqual(tokens);
@@ -863,8 +931,8 @@ describe("a community that requires confirmations", () => {
     const post = await createPost(recipient, strict);
 
     // What a client reads to know how long to wait.
-    const challenge = (strict.challenges ?? [])[getChallengeIndex(strict)];
-    const required = JSON.parse(challenge?.publicOptions?.["tipping/v1/minConfirmations"] as string)[String(E2E_CHAIN_ID)];
+    const config = getTippingConfig(strict as unknown as { challenges?: PublishedChallenge[] });
+    const required = config?.minConfirmations[String(E2E_CHAIN_ID)];
     expect(required).toBe(3);
 
     // anvil mines a block per transaction: the fee now has 2 confirmations, the tip 1.

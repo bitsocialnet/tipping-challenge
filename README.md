@@ -1,8 +1,14 @@
 # @bitsocial/tipping-challenge
 
-A [pkc-js](https://github.com/pkcprotocol/pkc-js) challenge that lets a community show verified tips. It implements the [`tipping/v1` contract](#the-tippingv1-contract), which is what publishing clients code against.
+A [pkc-js](https://github.com/pkcprotocol/pkc-js) challenge that lets a community show verified tips. It implements the `tipping/v1` contract, which [BSIP-24](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md) specifies and which publishing clients code against.
 
-> **Status: experimental.** This README is the spec, and `src/` follows it. The package is published to npm as `@bitsocial/tipping-challenge`. The contract will be proposed as a BSIP only after it has been used in production.
+> **Status: experimental.** [BSIP-24](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md) is the specification of `tipping/v1`. This README describes how this package applies it, and `src/` follows this README. Where the two disagree, BSIP-24 is right and this package has a bug. The package is published to npm as `@bitsocial/tipping-challenge`.
+
+Where to read what:
+
+- **Building a client that sends or shows tips:** [BSIP-24, "Clients"](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#clients) for the rules, and [For UI client developers](#for-ui-client-developers) here for code.
+- **Running a community that accepts tips:** [Installation](#installation) and [Configuration](#configuration).
+- **What the community node checks:** [The `tipping/v1` contract](#the-tippingv1-contract) below, which restates the community side of BSIP-24 as this package implements it.
 
 ## What it does
 
@@ -131,7 +137,7 @@ The verified result is written to the comment update under `tip`. pkc-js keeps u
 
 So the challenge rejects any comment, post or reply, whose signed publication has a top-level `tip` field. This is checked first, with or without a claim, and before the settings or the chain are read. A claim sent along with it is not verified and its transaction is not marked as used.
 
-This does not replace the client rule in [Display verified tips only](#5-display-verified-tips-only): the challenge never saw comments published before it was configured.
+This does not replace the client rule in [Read a tip record](#5-read-a-tip-record): the challenge never saw comments published before it was configured.
 
 ### What a valid tip is
 
@@ -404,7 +410,7 @@ Proofs signed with the earlier draft string that does not name `walletAddress`, 
 - **A tip payment is recognisable on chain.** The suffix marks the transaction as a tip, whether or not the community shows it. Anyone who holds a comment's CID can hash it and match the payment to that comment, even when the reply was rejected or the tip is hidden.
 - **Communities that hide authors.** Tipping does not work in a community that replaces author identities (`features.pseudonymityMode`), and the community node refuses to combine the two: an edit that leaves a community with both the tipping challenge and `pseudonymityMode` is rejected, whichever of the two it changes. Such a community stores and serves each comment under an alias key and without `author.wallets`, so a comment there has no proven wallet, and a tip it accepted could not be displayed by any client.
 
-  The refusal is wider than the problem. Such a community keeps the identity of its owner, admins and moderators, so a tip from one of them to another would verify and display. It is refused with the rest, because a tip from a regular author to one of them would pass every check and then be served under an alias key, where the check in [Display verified tips only](#5-display-verified-tips-only) fails in every client. A client SHOULD still not offer a tip in a community that has `features.pseudonymityMode` set: another implementation of this contract may not refuse it.
+  The refusal is wider than the problem. Such a community keeps the identity of its owner, admins and moderators, so a tip from one of them to another would verify and display. It is refused with the rest, because a tip from a regular author to one of them would pass every check and then be served under an alias key, where the check in [Read a tip record](#5-read-a-tip-record) fails in every client. Another implementation of this contract may not refuse it, so what a client does in a community that sets `features.pseudonymityMode` is in [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip).
 
   Three things stand in the way of supporting it in v1:
   - **An aliased recipient has no wallet.** The node keeps the real public key and name of an aliased author, but not their `author.wallets`, so rule 6 of [What a valid tip is](#what-a-valid-tip-is) always rejects. The tipper's side is not the problem: the challenge runs on the original request, before the alias is applied, so it sees the tipper's own `author.wallets`.
@@ -413,44 +419,70 @@ Proofs signed with the earlier draft string that does not name `walletAddress`, 
 
 ## For UI client developers
 
+**The rules a client follows are in [BSIP-24, "Clients"](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#clients).** They are not repeated here, so that there is one copy of them. This section has what BSIP-24 does not: code that implements those rules with viem and pkc-js, and what this package and pkc-js add.
+
+| Step | The rules, in BSIP-24 |
+|---|---|
+| Whether to offer a tip, and which wallet of the author to pay | [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip) |
+| Sending the tip and its fees | [Paying](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#paying) |
+| Waiting, publishing the claim, and retrying | [Publishing the claim](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#publishing-the-claim) |
+| Which tip records to show | [Displaying a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#displaying-a-tip) |
+| Checking a tip record against the chain | [Verifying a tip against the chain](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#verifying-a-tip-against-the-chain) |
+| Totals, counts and ordering | [Totals and counts](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#totals-and-counts) |
+
+The end-to-end tests in `test/e2e/` hold copies of `getTippingConfig`, `parseMinConfirmations`, `pickRecipientAddress`, `getOwedFees` and `buildTipClaim`, and publish with them through a real pkc-js community.
+
 ### 1. Find out whether the community accepts tips
 
+Rules: [Identifying the contract](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#identifying-the-contract) and [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip).
+
 ```js
+// The tipping challenge is the first challenge that has the key, whatever its value.
+const hasTokenList = (challenge) => challenge.publicOptions != null && "tipping/v1/tokens" in challenge.publicOptions;
+
+// Returns undefined when the community accepts no tips.
 function getTippingConfig(community) {
-  for (const challenge of community.challenges ?? []) {
-    const raw = challenge.publicOptions?.["tipping/v1/tokens"];
-    if (!raw) continue;
-    try {
-      const tokens = JSON.parse(raw);
-      if (!Array.isArray(tokens)) continue;
-      return {
-        tokens,
-        minConfirmations: parseMinConfirmations(challenge.publicOptions["tipping/v1/minConfirmations"])
-      };
-    } catch {
-      // A list you cannot parse costs the tip button, never the community.
-    }
+  const challengeIndex = (community.challenges ?? []).findIndex(hasTokenList);
+  if (challengeIndex === -1) return undefined;
+  const { publicOptions } = community.challenges[challengeIndex];
+  try {
+    const tokens = JSON.parse(publicOptions["tipping/v1/tokens"]);
+    // A list you cannot read costs the tip button, never the community. A later challenge is never read.
+    if (!Array.isArray(tokens)) return undefined;
+    const minConfirmations = parseMinConfirmations(publicOptions["tipping/v1/minConfirmations"], tokens);
+    if (minConfirmations === undefined) return undefined;
+    return { challengeIndex, tokens, minConfirmations };
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 // Chain ID to the confirmations a claimed transaction needs there. A chain ID that is missing needs 1.
-function parseMinConfirmations(raw) {
+// Returns undefined when the option is present and not valid: the community accepts no tips then.
+function parseMinConfirmations(raw, tokens) {
+  if (raw === undefined) return {};
+  let parsed;
   try {
-    return raw ? JSON.parse(raw) : {};
+    parsed = JSON.parse(raw);
   } catch {
-    return {};
+    return undefined;
   }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  for (const [key, value] of Object.entries(parsed)) {
+    const isChainIdOfTheList = /^[1-9][0-9]*$/.test(key) && tokens.some((token) => String(token.chainId) === key);
+    if (!isChainIdOfTheList || !Number.isInteger(value) || value < 1) return undefined;
+  }
+  return parsed;
 }
 ```
 
-Never look at which package produced the options. The record does not say, and you do not need it. The community node refuses to save a list that breaks the [token list](#the-token-list) rules, so a client reads the entries as they are.
-
-Chains are named by `chainId` only. Offer a tip only when the comment's author has at least one valid `author.wallets` entry, and the user has one too.
+Never look at which package produced the options. The record does not say, and you do not need it. This package refuses to save a list that breaks the [token list](#the-token-list) rules, but another implementation may not. What a client checks in the list it reads is in [The token list](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#the-token-list), and the rules `parseMinConfirmations` applies are in [Confirmations](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#confirmations).
 
 ### 2. Pick the recipient's wallet, and verify it before sending money
 
-The community verifies the recipient's wallet proof, but it does so after the money has moved. Verify it yourself first, with the [wallet proof](#wallet-proofs) rules, so a user never pays an address the author does not control. For example with viem:
+Rules: [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip), "Choosing the recipient's wallet", and [BSIP-22](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-22.md#verification) for the wallet proof.
+
+The community verifies the recipient's wallet proof, but only after the money has moved. Verify it yourself first, with the [wallet proof](#wallet-proofs) rules. For example with viem:
 
 ```js
 import { verifyMessage } from "viem";
@@ -506,10 +538,7 @@ const entry = { address: walletClient.account.address, timestamp, signature: { s
 
 viem signs with a `v` of 27 or 28 and a low `s`. A signer that returns a `v` of 0 or 1 needs 27 added before the signature is stored.
 
-The keys of `author.wallets` do not select a chain, so every client must pick the same entry by the same rule. Leave out any entry whose address is a valid wallet of the user, and any entry whose address is the recipient of a fee of the token entry, since [a tip to that address is rejected](#fees). Then:
-
-1. Send to the tipped author's `eth` entry when it is valid.
-2. Otherwise send to the first valid entry, taking the keys in ascending order of their UTF-16 code units, which is what `Array.prototype.sort()` gives.
+Which of the author's valid entries to pay:
 
 ```js
 // validEntries: the tipped author's author.wallets entries that verifyWalletEntry found "valid", as { key: entry }.
@@ -525,15 +554,13 @@ function pickRecipientAddress(validEntries, userAddresses, token) {
 }
 ```
 
-If no entry is left, do not offer a tip. When a valid entry was left out because its address receives a fee of the token entry, tell the user that this author cannot be tipped in this token for that reason.
+When it returns `undefined`, no wallet of the recipient qualifies for that token. What a client does then is in [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip).
 
 ### 3. Send the payment
 
-**Check your own RPC's chain ID first.** Before sending, confirm that the wallet or RPC you send through reports the `chainId` of the token entry (`eth_chainId`). A transfer sent on another chain cannot be verified, and the money is gone either way.
+Rules: [Paying](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#paying).
 
-Send the token from a wallet the user has a valid `author.wallets` entry for, to the recipient wallet picked above. Also send every fee of the token entry, on the same chain ID, from any of the user's valid wallets to that fee's recipient.
-
-- Compute the fees with integers only. A float can round to one unit less than the community requires, and then the tip is not shown:
+The fees a tip owes, with integers only. A float can round to one unit less than the community requires, and then the tip is not shown:
 
 ```js
 // The fees a tip of `amount` (a bigint, in the token's smallest unit) owes under one token entry, one
@@ -553,11 +580,9 @@ function getOwedFees(token, amount) {
 }
 ```
 
-  Each amount is the least the community accepts, and paying more is allowed.
-- **Do not send a tip for which a fee comes to `0n`.** The community rejects it, and the tip has reached the recipient by then. Tell the user that the tip is too small.
-- **Do not send a tip to an address that is the recipient of a fee of the token entry.** The wallet picked in step 2 never is.
-- **Pay an ERC-20 fee to the zero address with `burn(uint256)`** on the token contract, followed by the suffix. Many tokens revert on a `transfer` to the zero address. This is for a fee paid in an ERC-20 only, which is one whose `feeToken` is set. A fee in the native coin to the zero address is a direct send like any other native fee, and the coin sent there cannot be recovered.
-- **End every transaction with the [parent binding](#the-parent-binding)**, built from the `cid` of the comment being tipped. The tip transaction and every fee transaction need it. A wallet's own send screen will not add it, so the client builds and sends the transaction itself, from the wallet it holds for the user. For example with viem:
+Each amount is the least the community accepts. `feeToken` says how a fee is paid: an ERC-20 when it is set, the native coin when it is `undefined`. What a client does with an amount of `0n`, and with a tip below the entry's `minAmount`, is in [Paying](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#paying).
+
+Every transaction ends with the [parent binding](#the-parent-binding), built from the `cid` of the comment being tipped. A wallet's own send screen will not add it, so the client builds and sends the transaction itself, from the wallet it holds for the user:
 
 ```js
 import { concatHex, encodeFunctionData, erc20Abi, keccak256, stringToHex } from "viem";
@@ -578,16 +603,9 @@ await walletClient.sendTransaction({
 });
 ```
 
-  The [parent binding](#the-parent-binding) section has a test vector for these 65 bytes.
+The [parent binding](#the-parent-binding) section has a test vector for these 65 bytes. An ERC-20 fee to the zero address is sent the same way as the ERC-20 transfer above, with the calldata of `burn(uint256)` in place of `transfer`. A fee in the native coin to the zero address is the native send above.
 
-- **Send every transaction from one of the user's proven wallets.** Do not hand it to a relayer, a paymaster or an ERC-4337 bundler: [the tipper must be the sender](#who-sends-the-transaction). The wallet therefore needs native coin for gas.
-- **Simulate the tip and every fee transaction before sending any** (`eth_estimateGas` or `eth_call`, with the suffix in place). A receiver with code, or a token contract that rejects trailing calldata, makes the transaction revert, and simulating shows that before any money moves.
-- **Check that the balance covers all of them.** Each simulation runs against the balance as it is now, so several that pass separately can still fail in sequence. Before sending, check that the wallet holds the tip plus every fee, and native coin for the gas of every transaction.
-- **As separate transactions, send the fees first, then the tip.** Send them all without waiting for a fee to be mined in between; then wait for all of them before publishing the claim. From the same wallet, the fees take the lower nonces. A fee may also come from another of the user's proven wallets, for example when the tip asset and the fee token are held in different ones; the nonces are then independent, so send the fee first and the tip right after. For a token fee, also check that the receipt holds the fee `Transfer`: some tokens return `false` instead of reverting, so the transaction succeeds and nothing moves. Simulation is a check, not a guarantee: the chain can change between the simulation and the send.
-- **A failed fee can be sent again.** If a fee fails, the tip is already out and is not claimable yet: send a new fee transaction, ending with the same suffix, and give its hash for that recipient in `feeTxHashes` before publishing. If a fee transaction is dropped or stuck, which also holds up the transactions behind it, replace it at the same nonce with a higher gas price.
-- An ERC-20 fee in the same transaction as the tip needs a batch that the client builds itself and the user's wallet sends, and the outer call must still end with the suffix. **Inside a batch the order is the other way round: the tip's transfer first, then the fees'.** [The first matching transfer is the tip](#finding-the-tip), and when a fee's recipient is another wallet of the author being tipped nothing else tells the two apart. Otherwise send each fee as its own transaction, ending with the suffix.
-- A native coin tip and a native coin fee are always separate direct sends, one for the tip and one for each fee.
-- **List every fee in the claim.** `feeTxHashes` needs a key for the recipient of every fee the tip owes. Its value is the hash of the transaction that carries the fee, which is the tip's `txHash` when the fee is in the tip's transaction:
+The claim lists every fee the tip owes:
 
 ```js
 // fees: what getOwedFees returned. feeTxHashOf: from a fee's recipient to the hash of the transaction
@@ -598,11 +616,9 @@ function buildTipClaim(chainId, txHash, fees, feeTxHashOf) {
 }
 ```
 
-- Do not append anything after the suffix, such as an ERC-8021 builder code.
-
 ### 4. Wait, then publish
 
-Wait until the tip transaction and every fee transaction are mined and have the [confirmations](#confirmations) the community asks for on that chain ID. Publishing earlier is rejected with a message asking the author to publish again.
+Rules: [Publishing the claim](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#publishing-the-claim).
 
 ```js
 // config is what getTippingConfig returned, and claim what buildTipClaim returned. Every transaction needs
@@ -615,14 +631,12 @@ for (const hash of new Set([claim.txHash, ...Object.values(claim.feeTxHashes ?? 
 }
 ```
 
-A client that would sooner set a limit keeps the hashes when the wait times out and lets the user resume it. The claim can be published at any later time.
-
-The community counts with its own RPC, which can be a block behind yours. If the reply is rejected for too few confirmations, wait a block and publish the same signed publication again.
+`timeout: 0` matters: viem gives up after 3 minutes by default, and the payment has already been sent by then. A client that would sooner set a limit keeps the hashes when the wait times out and lets the user resume it.
 
 Then publish the reply with the claim as a pre-answer, keyed by the tipping challenge's index:
 
 ```js
-const challengeIndex = community.challenges.findIndex((c) => c.publicOptions?.["tipping/v1/tokens"]);
+const { challengeIndex } = config;
 
 const reply = await pkc.createComment({
   communityAddress,
@@ -635,32 +649,37 @@ const reply = await pkc.createComment({
 });
 ```
 
-If the publication is rejected for an unrelated reason, publish **the same signed publication** again, with the same pre-answer. A transaction is held for the publication that first claimed it, and that publication can always claim it again.
+**What this package answers, and what to do about it.** The rejection reaches the client in the `challengeErrors` of the challenge verification, under the tipping challenge's index. The texts are this package's and are not part of the contract.
 
-A community rejects a publication whose `timestamp` is more than five minutes from its clock, so the same signed publication can be sent again for five minutes only. After that the client has to sign a new reply, and a new reply is another publication. It is accepted as soon as the first one can no longer land. Until then it is rejected with a message that says the transaction is held. Publish again a little later, and sign the reply again when the rejected one has become older than five minutes: sign just before publishing, not before waiting. The payment is not lost.
+| The message says | What to do |
+|---|---|
+| A transaction "is not mined yet", or "has N of the M confirmations" | Wait, then publish the same signed publication again, with the same pre-answer. The community counts with its own RPC, which can be a block behind yours. This package also answers "is not mined yet" for a transaction that was dropped, or replaced at the same nonce to speed it up. Waiting does not help then: the replacement has another hash, so publish again with a claim that names the hash that was mined |
+| A transaction "is held for another publication" | The first publication that claimed it can still land. Publish again later. The message gives a time when this node knows one |
+| A transaction "has already been used for a tip" | Final. The first publication landed |
+| "feeTxHashes has no key for that recipient" | Add the recipient named in the message to `feeTxHashes`, and publish again |
+| The tip "owes a fee of …" | The fee is missing or too small in the transaction the claim gives for it. Only that transaction is read. If the fee was already paid in another transaction, name that one in `feeTxHashes` and publish again, and do not pay twice. Otherwise send it, in a new transaction that ends with the same suffix, and name that one |
+| "A tip cannot be paid to a fee's recipient", or the tip is "too small" or "below this community's minimum" | Final for that payment. A client that follows [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip) and [Paying](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#paying) sends none of the three. `pickRecipientAddress` covers the first. The other two are comparisons the client makes before it pays, with `getOwedFees` and the entry's `minAmount` |
 
-The hold lasts exactly as long as the first publication can still land, which is while the community has its challenge exchange open. A reply that failed another challenge has no open exchange, and its transaction is free at once. A reply that was asked a challenge and never answered keeps its exchange open until pkc-js gives up on it, 10 minutes today. A node whose pkc-js does not report its open exchanges holds the transaction for 15 minutes from the claim instead, and its message gives the time. A transaction whose first publication did land is never released, and that rejection says the transaction has already been used.
+A community rejects a publication whose `timestamp` is more than five minutes from its clock, so the same signed publication can be sent again for five minutes at most, and for less when the community's clock is ahead of the client's. When the community rejects the timestamp, the client signs a new reply, just before publishing it, and sends the same claim.
 
-### 5. Display verified tips only
+**How long this package holds a transaction.** A transaction is held for the publication that first claimed it, and that publication can always claim it again.
 
-Show a tip only when both are true:
+- The hold lasts while the community has that publication's challenge exchange open. A reply that failed another challenge has no open exchange, and its transaction is free at once.
+- A reply that was asked a challenge and never answered keeps its exchange open until pkc-js gives up on it, 10 minutes today.
+- A node whose pkc-js does not report its open exchanges holds the transaction for 15 minutes from the claim instead.
+- A transaction whose first publication did land is never released.
 
-- the community publishes `tipping/v1/tokens`, and
-- the reply's **comment update** carries `tip`, as written by the community.
+### 5. Read a tip record
 
-Do not display from the author's claim. In a community that does not run this challenge, anyone can publish a reply with any `tip` field they like, and nothing has checked it.
+Rules: [Displaying a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#displaying-a-tip), [Verifying a tip against the chain](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#verifying-a-tip-against-the-chain) and [Totals and counts](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#totals-and-counts). What a client may show, and what it may call verified, is decided there.
 
-The claim is not stored with the reply. The verified result sits at the top level of the comment update, so read it from there: `comment.raw.commentUpdate?.tip`. `raw.commentUpdate` is missing until the first update arrives, and a missing update means no verified tip. A comment loaded from a page carries `raw` too.
+Where pkc-js puts the record:
 
-**Do not read `comment.tip`.** pkc-js copies unknown fields of the signed comment onto the `Comment` instance as well, so when the comment update has no `tip`, `comment.tip` is whatever the author signed. The challenge [rejects a comment that carries `tip`](#a-comment-cannot-carry-tip), but it never saw comments published before it was configured. Only the comment update is written by the community.
+- **Read it from the comment update:** `comment.raw.commentUpdate?.tip`. `raw.commentUpdate` is missing until the first update arrives, and a missing update means no tip. A comment loaded from a page carries `raw` too.
+- **Do not read `comment.tip`.** pkc-js copies unknown fields of the signed comment onto the `Comment` instance as well, so when the comment update has no `tip`, `comment.tip` is whatever the author signed. The challenge [rejects a comment that carries `tip`](#a-comment-cannot-carry-tip), but it never saw comments published before it was configured. Only the comment update is written by the community.
+- The claim is not stored with the reply, so there is nothing else to read a tip from.
 
-Before displaying a tip, verify the wallets it names: `tip.from` must be the address of a valid `author.wallets` entry of the reply's author, and `tip.to` the address of a valid entry of the tipped comment's author. That check needs no network.
-
-Do not display a tip whose `fees` has a key that is the same address as `tip.to`, compared without regard to letter case, or more than two keys. A community that follows this contract never writes such a record.
-
-A client is **not** required to fetch the transaction. The community node already read it from an RPC whose chain ID it confirmed. A client that wants to be independent of the community can re-check a tip against the chain with its `chainId` and `txHash`, but that is optional.
-
-To show a total on a comment, sum the verified tips of its loaded replies, per `chainId` and token.
+The wallet check of BSIP-24 needs no network: it uses `verifyWalletEntry` from step 2 on the `author.wallets` of the reply and of the parent comment.
 
 ## Installation
 
