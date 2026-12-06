@@ -543,7 +543,7 @@ function pickRecipientAddress(validEntries, userAddresses, token) {
 }
 ```
 
-When it returns `undefined`, do not offer a tip in that token.
+When it returns `undefined`, no wallet of the recipient qualifies for that token. What a client does then is in [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip).
 
 ### 3. Send the payment
 
@@ -642,7 +642,7 @@ const reply = await pkc.createComment({
 
 | The message says | What to do |
 |---|---|
-| A transaction "is not mined yet", or "has N of the M confirmations" | Wait, then publish the same signed publication again, with the same pre-answer. The community counts with its own RPC, which can be a block behind yours |
+| A transaction "is not mined yet", or "has N of the M confirmations" | Wait, then publish the same signed publication again, with the same pre-answer. The community counts with its own RPC, which can be a block behind yours. This package also answers "is not mined yet" for a transaction that was dropped, or replaced at the same nonce to speed it up. Waiting does not help then: the replacement has another hash, so publish again with a claim that names the hash that was mined |
 | A transaction "is held for another publication" | The first publication that claimed it can still land. Publish again later. The message gives a time when this node knows one |
 | A transaction "has already been used for a tip" | Final. The first publication landed |
 | "feeTxHashes has no key for that recipient" | Add the recipient named in the message to `feeTxHashes`, and publish again |
