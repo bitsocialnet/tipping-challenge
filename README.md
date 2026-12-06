@@ -443,13 +443,15 @@ function getTippingConfig(community) {
     if (!raw) continue;
     try {
       const tokens = JSON.parse(raw);
-      if (!Array.isArray(tokens)) continue;
+      // Only the first challenge that has the key counts. A later one is never read.
+      if (!Array.isArray(tokens)) return undefined;
       return {
         tokens,
         minConfirmations: parseMinConfirmations(challenge.publicOptions["tipping/v1/minConfirmations"])
       };
     } catch {
       // A list you cannot parse costs the tip button, never the community.
+      return undefined;
     }
   }
   return undefined;
@@ -465,7 +467,7 @@ function parseMinConfirmations(raw) {
 }
 ```
 
-Never look at which package produced the options. The record does not say, and you do not need it. This package refuses to save a list that breaks the [token list](#the-token-list) rules, but another implementation may not, so a client still checks each entry it reads.
+Never look at which package produced the options. The record does not say, and you do not need it. This package refuses to save a list that breaks the [token list](#the-token-list) rules, but another implementation may not. What a client checks in the list it reads is in [The token list](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#the-token-list).
 
 ### 2. Pick the recipient's wallet, and verify it before sending money
 
