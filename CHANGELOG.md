@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.0](https://github.com/bitsocialnet/tipping-challenge/compare/v0.5.0...v0.6.0) (2026-12-06)
+
+### ⚠ BREAKING CHANGES
+
+* an edit that leaves a community with either setup is
+rejected. A community that has one must remove it before its next edit.
+
+### Features
+
+* refuse a second tipping challenge and an exclude that names it ([a7c70a9](https://github.com/bitsocialnet/tipping-challenge/commit/a7c70a9da4c1362affbef7567e8c9b651323360d)), closes [#33](https://github.com/bitsocialnet/tipping-challenge/issues/33) [#36](https://github.com/bitsocialnet/tipping-challenge/issues/36)
+
 ## [0.5.0](https://github.com/bitsocialnet/tipping-challenge/compare/v0.4.0...v0.5.0) (2026-12-06)
 
 ### ⚠ BREAKING CHANGES
