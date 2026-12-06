@@ -892,9 +892,15 @@ Chain IDs with a built-in public RPC: 1 (Ethereum), 10 (OP Mainnet), 56 (BNB Sma
 
 **Do not set `exclude` on this challenge.** pkc-js does not run a challenge for an author that one of its `exclude` items matches. Here that would accept the author's reply with no verification and no `tip` in its comment update, after the payment was made. The challenge never prompts anyone, so there is nothing to excuse an author from.
 
+**Do not name this challenge in the `exclude` of another challenge.** An `exclude` item with `challenges: [<index>]` excuses an author from a challenge when the challenges it names have succeeded. The tipping challenge succeeds for every publication that carries no tip claim, so `exclude: [{ challenges: [<tipping index>] }]` on a captcha, meant as "tippers skip the captcha", excuses everyone who does not tip, and the captcha stops running. The index is the challenge's place in `settings.challenges`, so the check runs again when an edit reorders the list.
+
+**Set the challenge once.** A client sends its tip claim to one challenge only: which one is in [Identifying the contract](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#identifying-the-contract). A second tipping challenge never receives a claim, so its tokens, fees and minimums would be published and never applied. Everything an owner may want to vary is per token or per chain ID inside one challenge. BSIP-24 only says a community should not configure more than one. This package refuses it, and recognises the other entry by its `tipping/v1/tokens` option, whatever package it names.
+
 Settings are checked when they are saved. The edit is rejected when:
 
 - `exclude` is set on the challenge;
+- another challenge has an `exclude` item whose `challenges` lists this challenge's index;
+- another entry of `settings.challenges` also sets `tipping/v1/tokens`;
 - the community has `features.pseudonymityMode` set, or the edit sets it: see [Communities that hide authors](#known-gaps);
 - `tipping/v1/tokens` is not in `publicOptions`, or the list is malformed;
 - a token entry has a percentage fee and no `minAmount`, or a `minAmount` on which one of its percentage fees comes to 0;

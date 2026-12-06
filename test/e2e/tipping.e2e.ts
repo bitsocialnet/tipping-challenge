@@ -923,6 +923,126 @@ describe("a community that hides authors", () => {
   });
 });
 
+describe("the community's other challenges", () => {
+  // pkc-js runs the challenge's settings check on every edit, with the community as the edit leaves it and
+  // the challenge's place in settings.challenges. So these hold whichever challenge the edit changes.
+  const tipping = (tokenList: TokenEntry[] = tokens): Record<string, unknown> => ({
+    name: CHALLENGE_NAME,
+    options: { "tipping/v1/tokens": JSON.stringify(tokenList), rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl }) },
+    publicOptions: ["tipping/v1/tokens"]
+  });
+  const question = (exclude?: unknown): Record<string, unknown> => ({
+    name: "question",
+    options: { question: "What is the password?", answer: "right" },
+    ...(exclude !== undefined ? { exclude } : {})
+  });
+  const setChallenges = (target: Community, challenges: unknown[]): Promise<{ details?: unknown } | undefined> =>
+    target.edit({ settings: { ...target.settings, challenges } } as Parameters<Community["edit"]>[0]).then(
+      () => undefined,
+      (e: unknown) => e as { details?: unknown }
+    );
+  const savedChallenges = (target: Community): unknown => JSON.parse(JSON.stringify(target.settings?.challenges ?? []));
+
+  describe("an exclude on another challenge that names the tipping challenge", () => {
+    const refusal = "The tipping challenge succeeds for every publication that carries no tip";
+
+    // Why it is refused. The same challenge, registered under another name with its settings check taken
+    // away, shows what such a setup does: the tipping challenge succeeds for a post with no claim, the
+    // exclude then excuses the author from the question, and a wrong answer is accepted.
+    it("would let every author who does not tip skip that challenge", async () => {
+      const uncheckedName = "tipping-challenge-without-its-settings-check";
+      (PKC as unknown as { challenges: Record<string, unknown> }).challenges[uncheckedName] = (args: Parameters<typeof tippingChallenge>[0]) => {
+        const { validateChallengeSettings: _removed, ...file } = tippingChallenge(args);
+        return file;
+      };
+      const postTo = async (target: Community, answers: Record<string, string>): Promise<PublishResult> => {
+        const author = await createAuthor();
+        return publish(
+          await pkc.createComment({
+            communityAddress: target.address,
+            signer: author.signer,
+            title: `post ${Math.random()}`,
+            content: "no tip here",
+            challengeRequest: { challengeAnswers: answers }
+          } as Parameters<PKCInstance["createComment"]>[0])
+        );
+      };
+
+      // Without the exclude, the question is asked of everyone.
+      const guarded = await pkc.createCommunity({});
+      expect(await setChallenges(guarded, [{ ...tipping(), name: uncheckedName }, question()])).toBeUndefined();
+      await startCommunity(guarded);
+      const wrong = await postTo(guarded, { "1": "wrong" });
+      expect(wrong.success).toBe(false);
+
+      // With it, a post with no claim and a wrong answer is accepted.
+      const open = await pkc.createCommunity({});
+      expect(await setChallenges(open, [{ ...tipping(), name: uncheckedName }, question([{ challenges: [0] }])])).toBeUndefined();
+      await startCommunity(open);
+      const excused = await postTo(open, { "1": "wrong" });
+      expect(excused, excused.why).toMatchObject({ success: true });
+    });
+
+    it("is refused when an edit adds it, and the saved settings are unchanged", async () => {
+      const created = await pkc.createCommunity({});
+      expect(await setChallenges(created, [tipping(), question()])).toBeUndefined();
+      const before = savedChallenges(created);
+
+      const error = await setChallenges(created, [tipping(), question([{ challenges: [0] }])]);
+      expect(JSON.stringify(error?.details)).toContain("settings.challenges[1] has an exclude item whose challenges lists 0");
+      expect(JSON.stringify(error?.details)).toContain(refusal);
+      expect(savedChallenges(created)).toEqual(before);
+    });
+
+    it("is refused when an edit adds the tipping challenge to a community that already has it", async () => {
+      const created = await pkc.createCommunity({});
+      // Index 1 names nothing yet: the question is the community's only challenge.
+      expect(await setChallenges(created, [question([{ challenges: [1] }])])).toBeUndefined();
+      const before = savedChallenges(created);
+
+      const error = await setChallenges(created, [question([{ challenges: [1] }]), tipping()]);
+      expect(JSON.stringify(error?.details)).toContain("settings.challenges[0] has an exclude item whose challenges lists 1");
+      expect(savedChallenges(created)).toEqual(before);
+    });
+
+    it("is refused when an edit reorders the challenges so that an existing exclude now points at the tipping challenge", async () => {
+      const created = await pkc.createCommunity({});
+      // The exclude names index 0, which is a second question. The tipping challenge is at index 2.
+      const excluding = question([{ challenges: [0] }]);
+      expect(await setChallenges(created, [question(), excluding, tipping()])).toBeUndefined();
+      const before = savedChallenges(created);
+
+      const error = await setChallenges(created, [tipping(), excluding, question()]);
+      expect(JSON.stringify(error?.details)).toContain("settings.challenges[1] has an exclude item whose challenges lists 0");
+      expect(savedChallenges(created)).toEqual(before);
+    });
+  });
+
+  describe("a second tipping challenge", () => {
+    const refusal = "settings.challenges[0] and settings.challenges[1] are both tipping challenges";
+    const otherTokens = (): TokenEntry[] => [{ chainId: E2E_CHAIN_ID, type: "erc721", address: erc721 }];
+
+    it("is refused when an edit sets two at once", async () => {
+      const created = await pkc.createCommunity({});
+      const before = savedChallenges(created);
+      const error = await setChallenges(created, [tipping(), tipping(otherTokens())]);
+      expect(JSON.stringify(error?.details)).toContain(refusal);
+      expect(savedChallenges(created)).toEqual(before);
+    });
+
+    it("is refused when an edit adds one to a community that has one, and the saved settings are unchanged", async () => {
+      const created = await pkc.createCommunity({});
+      expect(await setChallenges(created, [tipping()])).toBeUndefined();
+      const before = savedChallenges(created);
+
+      const error = await setChallenges(created, [tipping(), tipping(otherTokens())]);
+      expect(JSON.stringify(error?.details)).toContain(refusal);
+      expect(savedChallenges(created)).toEqual(before);
+      expect(JSON.parse((created.challenges ?? [])[0]?.publicOptions?.["tipping/v1/tokens"] as string)).toEqual(tokens);
+    });
+  });
+});
+
 describe("a community that requires confirmations", () => {
   it("publishes the number, rejects a tip that has too few, and accepts the same signed reply once it has them", async () => {
     const strict = await createTippingCommunity(undefined, { [String(E2E_CHAIN_ID)]: 3 });
