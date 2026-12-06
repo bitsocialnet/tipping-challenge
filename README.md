@@ -910,7 +910,7 @@ Settings are checked when they are saved. The edit is rejected when:
 - the community has `features.pseudonymityMode` set, or the edit sets it: see [Communities that hide authors](#known-gaps);
 - `tipping/v1/tokens` is not in `publicOptions`, or the list is malformed;
 - a token entry has a percentage fee and no `minAmount`, or a `minAmount` on which one of its percentage fees comes to 0;
-- `tipping/v1/minConfirmations` is set and is not in `publicOptions`, is not a JSON object, names a chain ID no token uses, or has a value that is not a positive integer;
+- `tipping/v1/minConfirmations` is an empty string, is set and is not in `publicOptions`, is not a JSON object, names a chain ID no token uses, or has a value that is not a positive integer;
 - `rpcUrls` is in `publicOptions` (RPC URLs often embed an API key), is malformed, has an entry that is not an `http:`, `https:`, `ws:` or `wss:` URL, has a key that is not a chain ID or that no token uses, is a plain list while the tokens span several chain IDs, or is missing for a chain ID with no built-in RPC.
 
 ### Moderation

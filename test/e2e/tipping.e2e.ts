@@ -547,6 +547,27 @@ describe("the community record", () => {
     expect(community.settings?.challenges?.[0]?.exclude).toBeUndefined();
   });
 
+  // pkc-js publishes a public option that is an empty string, and a client reads a record that has the
+  // option present and not valid as "no tips", while the challenge would accept them with 1 confirmation.
+  it("refuses to save an empty tipping/v1/minConfirmations, so a client never reads one", async () => {
+    const current = community.settings?.challenges?.[0] as { options: Record<string, string>; publicOptions: string[] };
+    const empty = {
+      ...current,
+      options: { ...current.options, "tipping/v1/minConfirmations": "" },
+      publicOptions: [...current.publicOptions, "tipping/v1/minConfirmations"]
+    };
+    const error = await community
+      .edit({ settings: { ...community.settings, challenges: [empty] } } as Parameters<Community["edit"]>[0])
+      .then(
+        () => undefined,
+        (e: unknown) => e as { details?: unknown }
+      );
+    expect(JSON.stringify(error?.details)).toContain("tipping/v1/minConfirmations is empty");
+    const published = (community.challenges ?? [])[0]?.publicOptions ?? {};
+    expect("tipping/v1/minConfirmations" in published).toBe(false);
+    expect(getTippingConfig(community as unknown as { challenges?: PublishedChallenge[] })).toMatchObject({ minConfirmations: {} });
+  });
+
   it("refuses to save a token list that breaks the contract", async () => {
     const current = community.settings?.challenges?.[0] as { options: Record<string, string> };
     const broken = { ...current, options: { ...current.options, "tipping/v1/tokens": JSON.stringify([{ chainId: "1", type: "native" }]) } };

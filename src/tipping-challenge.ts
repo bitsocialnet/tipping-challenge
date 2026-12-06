@@ -169,6 +169,16 @@ const validateChallengeSettings = ({
     );
   }
 
+  // pkc-js publishes a public option whose value is an empty string, and tipping/v1 has a client offer no
+  // tip when the option is present and not valid. So an empty value could tell clients the community
+  // accepts no tips while this challenge accepts them with the default. Refused when settings are saved
+  // only: parseMinConfirmations still reads an empty value saved before this check as the default.
+  if (challengeSettings.options?.[TIPPING_V1_MIN_CONFIRMATIONS_OPTION] === "") {
+    throw new Error(
+      `${TIPPING_V1_MIN_CONFIRMATIONS_OPTION} is empty. Leave the option out to require ${DEFAULT_MIN_CONFIRMATIONS} confirmation, or set it to a JSON object such as {"1":2}`
+    );
+  }
+
   const { tokens, minConfirmations, rpcUrls } = parseSettings(challengeSettings);
 
   // A client that cannot read the number publishes as soon as the transaction is mined and is rejected.

@@ -281,6 +281,14 @@ describe("validateChallengeSettings, minimum confirmations", () => {
     );
   });
 
+  // pkc-js publishes an empty string, and a tipping/v1 client reads a present, invalid option as "no tips".
+  it("rejects an empty option, public or not", () => {
+    expect(validate({ tokens: [native], minConfirmations: "" })).toThrow(/minConfirmations is empty. Leave the option out/);
+    expect(validate({ tokens: [native], minConfirmations: "", publicOptions: [TIPPING_V1_TOKENS_OPTION] })).toThrow(
+      /minConfirmations is empty. Leave the option out/
+    );
+  });
+
   it("rejects a malformed option", () => {
     expect(validate({ tokens: [native], minConfirmations: "2" })).toThrow(/must be a JSON object/);
     expect(validate({ tokens: [native], minConfirmations: { "1": "2" } })).toThrow(/must be a positive integer/);
