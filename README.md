@@ -717,7 +717,7 @@ This is the [default setup](#the-default-setup) with your own fee added. Replace
 bitsocial community edit your-community.bso --jsonFile tipping.json
 ```
 
-The edit is refused while `0xYOUR_ADDRESS` is still in the file, since it is not an address. The RPC URL is not checked when the settings are saved: while `https://your-eth-node.example` is still in the file the edit is accepted and every tip is then rejected, because the node cannot reach that endpoint. Replace it with your endpoint, or delete the `rpcUrls` line to use the [built-in public RPC](#configuration).
+The edit is refused while `0xYOUR_ADDRESS` is still in the file, since it is not an address. The RPC URL is not checked when the settings are saved: while `https://your-eth-node.example` is still in the file the edit is accepted and every tip is then rejected, because the node cannot reach that endpoint. Replace it with your endpoint, or delete the `rpcUrls` line, and the comma that ends the line before it, to use the [built-in public RPC](#configuration).
 
 The CLI merges the file into the community's current settings, so other settings are kept. Arrays are the exception: `--jsonFile` replaces the whole `settings.challenges` array, so list the community's other challenges in the file too.
 
