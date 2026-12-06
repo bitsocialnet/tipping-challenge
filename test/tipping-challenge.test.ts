@@ -1293,6 +1293,31 @@ describe("a transaction backs one tip only", () => {
     expectFailure(await run(first), /has already been used/);
   });
 
+  // What the fallback does today, pinned. On a node whose pkc-js does not report its open exchanges, the
+  // hold is a length of time from the claim. Nothing ties it to how long pkc-js keeps an exchange open
+  // (10 minutes today), and the challenge is not asked again when pkc-js stores a publication. So if an
+  // exchange outlived the hold, a second publication would pass with the same transaction and the first
+  // could still be stored after it: one payment, two publications that passed.
+  it("on a node that does not report its open exchanges, passes a second publication once the hold is over, whether or not the first can still land", async () => {
+    const hash = usdcTip();
+    const first = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "slow to answer" });
+    const firstResult = await run(first);
+    expect(firstResult).toMatchObject({ success: true, commentUpdate: { tip: { txHash: hash } } });
+
+    vi.setSystemTime((now + HOLD_FALLBACK_SECONDS) * 1000);
+    const second = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "second" });
+    const secondResult = await run(second);
+    expect(secondResult).toMatchObject({ success: true, commentUpdate: { tip: { txHash: hash } } });
+
+    // Both passed, with the same tip record. The transaction is now recorded for the second only.
+    expect([...community.storage.values()]).toEqual([{ signature: "second", claimedAt: now + HOLD_FALLBACK_SECONDS }]);
+    // If pkc-js then stored the first, the challenge would not hear of it. A third claim is refused only
+    // because of the second.
+    community.landedSignatures.add("slow to answer");
+    const third = await makeRequest(tipper, { tip: { chainId: 1, txHash: hash }, signature: "third" });
+    expectFailure(await run(third), /is held for another publication/);
+  });
+
   // A reply that passed this challenge but did not land (it failed a captcha, the exchange was cut off) is
   // too old to send again five minutes after it was signed, so the author signs a new one. The transaction
   // is still held for the first.
