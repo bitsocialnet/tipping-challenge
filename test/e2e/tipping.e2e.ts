@@ -568,6 +568,52 @@ describe("the community record", () => {
     expect(getTippingConfig(community as unknown as { challenges?: PublishedChallenge[] })).toMatchObject({ minConfirmations: {} });
   });
 
+  // validateChallengeSettings also runs when a community starts, and pkc-js reports a failure there without
+  // stopping the community. The settings are saved here by the challenge with its settings check taken
+  // away, as a version of this package from before the check would have saved them.
+  it("still starts and verifies tips for a community that saved an empty tipping/v1/minConfirmations before it was refused", async () => {
+    const name = "tipping-challenge-from-before-the-empty-check";
+    const registry = (PKC as unknown as { challenges: Record<string, unknown> }).challenges;
+    registry[name] = (args: Parameters<typeof tippingChallenge>[0]) => {
+      const { validateChallengeSettings: _removed, ...file } = tippingChallenge(args);
+      return file;
+    };
+    const created = await pkc.createCommunity({});
+    await created.edit({
+      settings: {
+        ...created.settings,
+        challenges: [
+          {
+            name,
+            options: {
+              "tipping/v1/tokens": JSON.stringify(tokens),
+              "tipping/v1/minConfirmations": "",
+              rpcUrls: JSON.stringify({ [String(E2E_CHAIN_ID)]: chainRpcUrl })
+            },
+            publicOptions: ["tipping/v1/tokens"]
+          }
+        ]
+      }
+    } as Parameters<Community["edit"]>[0]);
+
+    // The upgrade: the same settings, now read by the challenge that has the check.
+    registry[name] = tippingChallenge;
+    const errors: string[] = [];
+    created.on("error", (error: unknown) => errors.push(JSON.stringify(error, Object.getOwnPropertyNames(error as object))));
+    await startCommunity(created);
+    await waitUntil("pkc-js reports the empty option", () => errors.some((error) => error.includes("tipping/v1/minConfirmations is empty")));
+
+    const recipient = await createAuthor();
+    const tipper = await createAuthor();
+    const post = await createPost(recipient, created);
+    const amount = parseEther("1");
+    const claim = await tipNative(tipper, recipient.account.address, amount, post.cid as string);
+    const reply = await createReply(tipper, post, claim, { target: created });
+    const result = await publish(reply);
+    expect(result, result.why).toMatchObject({ success: true, tip: { txHash: claim.txHash, amount: amount.toString() } });
+    await created.stop();
+  });
+
   it("refuses to save a token list that breaks the contract", async () => {
     const current = community.settings?.challenges?.[0] as { options: Record<string, string> };
     const broken = { ...current, options: { ...current.options, "tipping/v1/tokens": JSON.stringify([{ chainId: "1", type: "native" }]) } };
