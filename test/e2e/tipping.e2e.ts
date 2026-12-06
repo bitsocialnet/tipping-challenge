@@ -250,9 +250,11 @@ const publish = (comment: Comment): Promise<PublishResult> =>
   });
 
 // "Find out whether the community accepts tips" and "Wait, then publish": the claim goes under the index of
-// the challenge whose publicOptions carry the token list.
+// the first challenge whose publicOptions have the token list's key, whatever its value.
 const getChallengeIndex = (target: Community = community): number =>
-  (target.challenges ?? []).findIndex((challenge) => challenge.publicOptions?.["tipping/v1/tokens"]);
+  (target.challenges ?? []).findIndex(
+    (challenge) => challenge.publicOptions != null && "tipping/v1/tokens" in challenge.publicOptions
+  );
 
 const createPost = async (author: Author, target: Community = community): Promise<Comment> => {
   const post = await pkc.createComment({

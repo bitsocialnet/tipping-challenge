@@ -437,37 +437,46 @@ The snippets below are tested: the end-to-end tests in `test/e2e/` are written f
 Rules: [Identifying the contract](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#identifying-the-contract) and [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip).
 
 ```js
+// The tipping challenge is the first challenge that has the key, whatever its value.
+const hasTokenList = (challenge) => challenge.publicOptions != null && "tipping/v1/tokens" in challenge.publicOptions;
+
+// Returns undefined when the community accepts no tips.
 function getTippingConfig(community) {
-  for (const challenge of community.challenges ?? []) {
-    const raw = challenge.publicOptions?.["tipping/v1/tokens"];
-    if (!raw) continue;
-    try {
-      const tokens = JSON.parse(raw);
-      // Only the first challenge that has the key counts. A later one is never read.
-      if (!Array.isArray(tokens)) return undefined;
-      return {
-        tokens,
-        minConfirmations: parseMinConfirmations(challenge.publicOptions["tipping/v1/minConfirmations"])
-      };
-    } catch {
-      // A list you cannot parse costs the tip button, never the community.
-      return undefined;
-    }
+  const challengeIndex = (community.challenges ?? []).findIndex(hasTokenList);
+  if (challengeIndex === -1) return undefined;
+  const { publicOptions } = community.challenges[challengeIndex];
+  try {
+    const tokens = JSON.parse(publicOptions["tipping/v1/tokens"]);
+    // A list you cannot read costs the tip button, never the community. A later challenge is never read.
+    if (!Array.isArray(tokens)) return undefined;
+    const minConfirmations = parseMinConfirmations(publicOptions["tipping/v1/minConfirmations"], tokens);
+    if (minConfirmations === undefined) return undefined;
+    return { challengeIndex, tokens, minConfirmations };
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 // Chain ID to the confirmations a claimed transaction needs there. A chain ID that is missing needs 1.
-function parseMinConfirmations(raw) {
+// Returns undefined when the option is present and not valid: the community accepts no tips then.
+function parseMinConfirmations(raw, tokens) {
+  if (raw === undefined) return {};
+  let parsed;
   try {
-    return raw ? JSON.parse(raw) : {};
+    parsed = JSON.parse(raw);
   } catch {
-    return {};
+    return undefined;
   }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  for (const [key, value] of Object.entries(parsed)) {
+    const isChainIdOfTheList = /^[1-9][0-9]*$/.test(key) && tokens.some((token) => String(token.chainId) === key);
+    if (!isChainIdOfTheList || !Number.isSafeInteger(value) || value < 1) return undefined;
+  }
+  return parsed;
 }
 ```
 
-Never look at which package produced the options. The record does not say, and you do not need it. This package refuses to save a list that breaks the [token list](#the-token-list) rules, but another implementation may not. What a client checks in the list it reads is in [The token list](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#the-token-list).
+Never look at which package produced the options. The record does not say, and you do not need it. This package refuses to save a list that breaks the [token list](#the-token-list) rules, but another implementation may not. What a client checks in the list it reads is in [The token list](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#the-token-list), and the rules `parseMinConfirmations` applies are in [Confirmations](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#confirmations).
 
 ### 2. Pick the recipient's wallet, and verify it before sending money
 
@@ -627,7 +636,7 @@ for (const hash of new Set([claim.txHash, ...Object.values(claim.feeTxHashes ?? 
 Then publish the reply with the claim as a pre-answer, keyed by the tipping challenge's index:
 
 ```js
-const challengeIndex = community.challenges.findIndex((c) => c.publicOptions?.["tipping/v1/tokens"]);
+const { challengeIndex } = config;
 
 const reply = await pkc.createComment({
   communityAddress,
