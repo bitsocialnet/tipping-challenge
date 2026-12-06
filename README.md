@@ -723,7 +723,7 @@ The token list is a JSON string, which is awkward to pass as a command line flag
           "tipping/v1/tokens": "[{\"chainId\":1,\"type\":\"native\",\"minAmount\":\"100000000000000\",\"fees\":{\"0x44b3E486B9C9BeeA3898F11a67928BaD07E56ebc\":{\"percent\":\"2.5\"},\"0xYOUR_ADDRESS\":{\"percent\":\"2.5\"}}},{\"chainId\":1,\"type\":\"erc20\",\"address\":\"0xB50cea4c109dc223A10d44c14f521CaeD91DaB5A\",\"minAmount\":\"1000000000000000000\",\"fees\":{\"0x0000000000000000000000000000000000000000\":{\"percent\":\"2.5\"},\"0xYOUR_ADDRESS\":{\"percent\":\"2.5\"}}}]",
           "rpcUrls": "{\"1\":\"https://your-eth-node.example\"}"
         },
-        "publicOptions": ["tipping/v1/tokens"]
+        "publicOptions": ["tipping/v1/tokens", "tipping/v1/minConfirmations"]
       }
     ]
   }
@@ -782,7 +782,7 @@ const tipping = {
     ]),
     rpcUrls: JSON.stringify({ "1": "https://your-eth-node.example" })
   },
-  publicOptions: ["tipping/v1/tokens"]
+  publicOptions: ["tipping/v1/tokens", "tipping/v1/minConfirmations"]
 };
 
 // Keep the other challenges. Drop an earlier tipping entry so that running this twice does not add it twice.
@@ -876,6 +876,8 @@ Add the challenge to the community's `settings.challenges`. Option values are st
 | `tipping/v1/minConfirmations` | no | must be, when set | The [confirmations](#confirmations) a transaction needs, per chain ID |
 | `rpcUrls` | for chain IDs with no built-in RPC | must not be | JSON-RPC endpoints the node reads transactions from |
 
+List `tipping/v1/minConfirmations` in `publicOptions` from the start, also while it is not set, as the default setup does. pkc-js publishes only the options that have a value, so nothing is published for it until you set one, and the edit that sets one is then not refused for leaving it private.
+
 `rpcUrls` is a JSON object keyed by chain ID. JSON keys are strings, so the chain ID is written as a string key. Each value is a comma-separated list of URLs, tried in the order listed: the next one is used only when a request to the one before it fails. A URL is `http:`, `https:`, `ws:` or `wss:`, and the schemes can be mixed in one list:
 
 ```json
@@ -910,7 +912,7 @@ Settings are checked when they are saved. The edit is rejected when:
 - the community has `features.pseudonymityMode` set, or the edit sets it: see [Communities that hide authors](#known-gaps);
 - `tipping/v1/tokens` is not in `publicOptions`, or the list is malformed;
 - a token entry has a percentage fee and no `minAmount`, or a `minAmount` on which one of its percentage fees comes to 0;
-- `tipping/v1/minConfirmations` is set and is not in `publicOptions`, is not a JSON object, names a chain ID no token uses, or has a value that is not a positive integer;
+- `tipping/v1/minConfirmations` is an empty string, is set and is not in `publicOptions`, is not a JSON object, names a chain ID no token uses, or has a value that is not a positive integer;
 - `rpcUrls` is in `publicOptions` (RPC URLs often embed an API key), is malformed, has an entry that is not an `http:`, `https:`, `ws:` or `wss:` URL, has a key that is not a chain ID or that no token uses, is a plain list while the tokens span several chain IDs, or is missing for a chain ID with no built-in RPC.
 
 ### Moderation

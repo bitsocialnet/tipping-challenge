@@ -27,7 +27,7 @@ describe("the default config", () => {
 
   it("is accepted as it is exported, with every chain on a built-in RPC", () => {
     expect(validate(defaultOptions, defaultPublicOptions)).not.toThrow();
-    expect(defaultPublicOptions).toEqual(["tipping/v1/tokens"]);
+    expect(defaultPublicOptions).toEqual(["tipping/v1/tokens", "tipping/v1/minConfirmations"]);
     expect(Object.keys(defaultOptions)).toEqual(["tipping/v1/tokens"]);
   });
 
