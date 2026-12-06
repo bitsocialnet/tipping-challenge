@@ -786,7 +786,8 @@ describe("addresses in the tip record", () => {
     const hash = chain.add(newTxHash(), {
       from,
       to: USDC,
-      logs: [erc20Transfer(USDC, from, to, 1000n), erc20Transfer(USDC, from, FEE_RECIPIENT, 5n)]
+      // A real RPC gives a log's address in lowercase.
+      logs: [erc20Transfer(lower(USDC) as Address, from, to, 1000n), erc20Transfer(lower(USDC) as Address, from, FEE_RECIPIENT, 5n)]
     });
     const request = await makeRequest(tipper, {
       tip: { chainId: 1, txHash: `0x${hash.slice(2).toUpperCase()}`, feeTxHashes: { [FEE_RECIPIENT]: `0x${hash.slice(2).toUpperCase()}` } },
