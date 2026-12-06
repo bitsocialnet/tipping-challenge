@@ -46,6 +46,8 @@ interface Author {
   signer: Signer;
   account: PrivateKeyAccount;
   wallets: Record<string, unknown>;
+  // author.name: a name that resolves to the signer's key
+  name?: string;
 }
 
 interface PublishResult {
@@ -140,8 +142,22 @@ let tokens: TokenEntry[];
 const feeRecipient = privateKeyToAccount(generatePrivateKey()).address;
 const feeKey = feeRecipient.toLowerCase();
 
+// A name resolver that answers from memory, in place of one that reads a name service on a chain. A name
+// in `namedKeys` resolves to the key it is mapped to. Any other name under .bso has no record.
+const namedKeys = new Map<string, string>();
+const fakeNameResolver = {
+  key: "e2e-in-memory",
+  provider: "e2e-in-memory",
+  canResolve: ({ name }: { name: string }): boolean => name.endsWith(".bso"),
+  resolve: async ({ name }: { name: string }): Promise<{ publicKey: string } | undefined> => {
+    const publicKey = namedKeys.get(name);
+    return publicKey ? { publicKey } : undefined;
+  }
+};
+
 const createPkc = async (): Promise<PKCInstance> => {
   const instance = await PKC({
+    nameResolvers: [fakeNameResolver],
     dataPath,
     kuboRpcClientsOptions: [kuboRpcUrl],
     pubsubKuboRpcClientsOptions: [kuboRpcUrl],
@@ -196,14 +212,26 @@ const waitUntil = async (what: string, condition: () => boolean | Promise<boolea
   throw new Error(`timed out waiting until ${what}`);
 };
 
-const createAuthor = async (): Promise<Author> => {
+// What a comment by this author carries under `author`.
+const authorFieldOf = (author: Author): Record<string, unknown> => ({
+  wallets: author.wallets,
+  ...(author.name ? { name: author.name } : {})
+});
+
+const createAuthor = async (name?: string): Promise<Author> => {
   const signer = await pkc.createSigner();
+  if (name) namedKeys.set(name, signer.address);
   const account = privateKeyToAccount(generatePrivateKey());
   await testClient.setBalance({ address: account.address, value: parseEther("100") });
 
   const timestamp = Math.floor(Date.now() / 1000);
   const signature = await account.signMessage({ message: getWalletMessageToSign(signer.address, account.address, timestamp) });
-  return { signer, account, wallets: { eth: { address: account.address, timestamp, signature: { signature, type: "eip191" } } } };
+  return {
+    signer,
+    account,
+    wallets: { eth: { address: account.address, timestamp, signature: { signature, type: "eip191" } } },
+    ...(name ? { name } : {})
+  };
 };
 
 const publish = (comment: Comment): Promise<PublishResult> =>
@@ -230,7 +258,7 @@ const createPost = async (author: Author, target: Community = community): Promis
   const post = await pkc.createComment({
     communityAddress: target.address,
     signer: author.signer,
-    author: { wallets: author.wallets },
+    author: authorFieldOf(author),
     title: `post ${Math.random()}`,
     content: "a post worth tipping"
   } as Parameters<PKCInstance["createComment"]>[0]);
@@ -248,7 +276,7 @@ const createReply = (
   pkc.createComment({
     communityAddress: target.address,
     signer: author.signer,
-    author: { wallets: author.wallets },
+    author: authorFieldOf(author),
     parentCid: parent.cid,
     postCid: parent.postCid ?? parent.cid,
     content: `reply ${Math.random()}`,
@@ -1133,7 +1161,10 @@ describe("tips to and from the community's owner, admins and moderators", () => 
   // recorded and displayed like any other. pkc-js treats role holders differently in several places, so
   // this is run in a real community.
   const roleNames = ["owner", "admin", "moderator"] as const;
-  type Party = (typeof roleNames)[number] | "regular";
+  // A moderator whose role is given to a name, not to a key. pkc-js gives the role to an author whose
+  // author.name is that name and resolves to the key that signed the publication.
+  const MODERATOR_NAME = "tipping-moderator.bso";
+  type Party = (typeof roleNames)[number] | "regular" | "namedModerator";
   let staffed: Community;
   const authors = {} as Record<Party, Author>;
   const posts = {} as Record<Party, Comment>;
@@ -1200,9 +1231,13 @@ describe("tips to and from the community's owner, admins and moderators", () => 
 
   beforeAll(async () => {
     for (const party of [...roleNames, "regular"] as const) authors[party] = await createAuthor();
+    authors.namedModerator = await createAuthor(MODERATOR_NAME);
     staffed = await pkc.createCommunity({});
     await staffed.edit({
-      roles: Object.fromEntries(roleNames.map((role) => [authors[role].signer.address, { role }])),
+      roles: {
+        ...Object.fromEntries(roleNames.map((role) => [authors[role].signer.address, { role }])),
+        [MODERATOR_NAME]: { role: "moderator" }
+      },
       settings: {
         ...staffed.settings,
         challenges: [
@@ -1218,7 +1253,7 @@ describe("tips to and from the community's owner, admins and moderators", () => 
       }
     } as Parameters<Community["edit"]>[0]);
     await startCommunity(staffed);
-    for (const party of [...roleNames, "regular"] as const) posts[party] = await createPost(authors[party], staffed);
+    for (const party of [...roleNames, "regular", "namedModerator"] as const) posts[party] = await createPost(authors[party], staffed);
   });
 
   it.each(roleNames)("records a regular author's tip to the %s", async (role) => {
@@ -1229,14 +1264,53 @@ describe("tips to and from the community's owner, admins and moderators", () => 
     await tip(role, "regular");
   });
 
+  // The role is listed under the name only, so the lock below is accepted only if pkc-js resolved the name
+  // to this author's key. The tips show that the challenge reads the wallets of an author who has a name
+  // as it does anyone's: a wallet proof is signed over the author's key, never the name.
+  it("records tips to and from a moderator whose role is given to a name", async () => {
+    expect(Object.keys(staffed.roles ?? {})).not.toContain(authors.namedModerator.signer.address);
+    const thread = await createPost(authors.regular, staffed);
+    const moderation = await pkc.createCommentModeration({
+      communityAddress: staffed.address,
+      commentCid: thread.cid,
+      commentModeration: { locked: true },
+      signer: authors.namedModerator.signer,
+      author: { name: MODERATOR_NAME }
+    } as Parameters<PKCInstance["createCommentModeration"]>[0]);
+    const locked = await publish(moderation as unknown as Comment);
+    expect(locked, locked.why).toMatchObject({ success: true });
+
+    // The same key without the name holds no role: its reply in the locked thread is refused.
+    const { name: _name, ...unnamed } = authors.namedModerator;
+    const refused = await publish(await createReply(unnamed, thread, undefined, { target: staffed }));
+    expect(refused.success).toBe(false);
+    expect(refused.why).toMatch(/lock/i);
+
+    // With the name it is a moderator's reply, accepted in the locked thread with its tip.
+    const txHash = await sendNative(authors.namedModerator, authors.regular.account.address, 1000n, thread.cid as string);
+    const reply = await createReply(authors.namedModerator, thread, { chainId: E2E_CHAIN_ID, txHash }, { target: staffed });
+    const result = await publish(reply);
+    expect(result, result.why).toMatchObject({ success: true });
+    expect(await readTip(reply.cid as string)).toMatchObject({
+      from: authors.namedModerator.account.address,
+      to: authors.regular.account.address,
+      amount: "1000"
+    });
+
+    await tip("namedModerator", "regular");
+    await tip("regular", "namedModerator");
+    await tip("admin", "namedModerator");
+  });
+
   it("records a tip from one role holder to another", async () => {
     await tip("admin", "moderator");
     await tip("moderator", "owner");
   });
 
-  // pkc-js accepts a moderator's reply in a locked thread and rejects a regular author's. A payment made
-  // for a reply that pkc-js rejects is not used up: the same claim is accepted once the thread is unlocked.
-  it("records a moderator's tip in a locked thread, and leaves a regular author's payment unused until it is unlocked", async () => {
+  // pkc-js accepts a moderator's reply in a locked thread and rejects a regular author's. It checks the
+  // lock before it runs any challenge, so the regular author's claim never reaches the tipping challenge
+  // and the payment is neither held nor used: the same claim is accepted once the thread is unlocked.
+  it("records a moderator's tip in a locked thread, and a regular author's once it is unlocked", async () => {
     const lock = async (locked: boolean): Promise<void> => {
       const moderation = await pkc.createCommentModeration({
         communityAddress: staffed.address,
@@ -1499,22 +1573,25 @@ describe("the hold on a claimed transaction", () => {
       await asked;
       return { reply, result };
     };
-    return { claim, replyWith, publishAndWaitForQuestion };
+    return { post, claim, replyWith, publishAndWaitForQuestion };
   };
+  // The replies to a post that the community has in its database.
+  const storedRepliesOf = (target: Community, postCid: string): string[] =>
+    (target as unknown as { _dbHandler: { queryCommentsUnderComment(parentCid: string): { cid: string }[] } })._dbHandler
+      .queryCommentsUnderComment(postCid)
+      .map((row) => row.cid);
 
   it("lets the first reply land when it answers late, and accepts no second reply with its transaction in between or after", async () => {
     const target = await createQuestionCommunity();
-    const { claim, replyWith, publishAndWaitForQuestion } = await setUp(target);
+    const { post, claim, replyWith, publishAndWaitForQuestion } = await setUp(target);
     const first = await publishAndWaitForQuestion();
 
     // While the first reply has not answered, a second one that would pass every challenge is rejected.
-    const rejectedCids: (string | undefined)[] = [];
     for (let attempt = 0; attempt < 3; attempt++) {
       const second = await replyWith({ "0": claim, "1": "right" });
       const result = await publish(second);
       expect(result.success).toBe(false);
       expect(result.why).toContain("is held for another publication");
-      rejectedCids.push(second.cid);
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
 
@@ -1530,14 +1607,14 @@ describe("the hold on a claimed transaction", () => {
     expect(afterResult.success).toBe(false);
     expect(afterResult.why).toContain("already been used");
 
-    // One payment, one tip record: no other reply was stored.
-    expect([...rejectedCids, after.cid]).toEqual([undefined, undefined, undefined, undefined]);
+    // One payment, one tip record: the community stored the first reply and no other.
+    expect(storedRepliesOf(target, post.cid as string)).toEqual([first.reply.cid]);
   });
 
   it("holds the transaction until pkc-js closes the unanswered exchange, and frees it then", async () => {
     const exchangeTtlMs = 6000;
     const target = await createQuestionCommunity(exchangeTtlMs);
-    const { claim, replyWith, publishAndWaitForQuestion } = await setUp(target);
+    const { post, claim, replyWith, publishAndWaitForQuestion } = await setUp(target);
     const first = await publishAndWaitForQuestion();
     const askedAt = Date.now();
     // The author never answers. Nothing listens for this reply's outcome.
@@ -1570,10 +1647,8 @@ describe("the hold on a claimed transaction", () => {
     expect(Date.now() - askedAt).toBeGreaterThanOrEqual(exchangeTtlMs - 1500);
     expect(await readTip((accepted as Comment).cid as string)).toMatchObject({ amount: "1000" });
 
-    // The first reply's late answer goes nowhere: its exchange is gone.
-    await first.reply.publishChallengeAnswers({ challengeAnswers: { "1": "right" } }).catch(() => undefined);
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    expect(first.reply.cid).toBeUndefined();
+    // The first reply was never stored: the community has the new reply and no other.
+    expect(storedRepliesOf(target, post.cid as string)).toEqual([(accepted as Comment).cid]);
   });
 });
 
