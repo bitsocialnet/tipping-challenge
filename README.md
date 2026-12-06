@@ -460,7 +460,8 @@ function getTippingConfig(community) {
 // Chain ID to the confirmations a claimed transaction needs there. A chain ID that is missing needs 1.
 // Returns undefined when the option is present and not valid: the community accepts no tips then.
 function parseMinConfirmations(raw, tokens) {
-  if (raw === undefined) return {};
+  // This package publishes an empty string when the option is listed in publicOptions and left unset.
+  if (raw === undefined || raw === "") return {};
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -470,7 +471,7 @@ function parseMinConfirmations(raw, tokens) {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
   for (const [key, value] of Object.entries(parsed)) {
     const isChainIdOfTheList = /^[1-9][0-9]*$/.test(key) && tokens.some((token) => String(token.chainId) === key);
-    if (!isChainIdOfTheList || !Number.isSafeInteger(value) || value < 1) return undefined;
+    if (!isChainIdOfTheList || !Number.isInteger(value) || value < 1) return undefined;
   }
   return parsed;
 }
