@@ -598,6 +598,9 @@ describe("the default setup", () => {
 
     const published = JSON.parse((created.challenges ?? [])[0]?.publicOptions?.["tipping/v1/tokens"] as string) as TokenEntry[];
     expect(published).toEqual(withOwner);
+    // The default setup lists tipping/v1/minConfirmations as public and does not set it: nothing is published for it.
+    expect(defaultPublicOptions).toContain("tipping/v1/minConfirmations");
+    expect(Object.keys((created.challenges ?? [])[0]?.publicOptions ?? {})).toEqual(["tipping/v1/tokens"]);
     expect(published.map((token) => Object.keys(token.fees ?? {}).length)).toEqual([2, 2]);
     // What a client computes from it: 2.5% to each recipient of the native entry, on its smallest tip.
     expect(getOwedFees(published[0] as TokenEntry, BigInt(published[0]?.minAmount as string)).map((fee) => fee.amount)).toEqual([

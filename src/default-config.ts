@@ -7,7 +7,7 @@
 // Ethereum mainnet only. Both addresses were checked against the chain: the forwarder has code and its
 // RECIPIENT is the fee Safe, and the token reports the symbol BSO with 18 decimals.
 
-import { TIPPING_V1_TOKENS_OPTION, type TipToken } from "./contract.js";
+import { TIPPING_V1_MIN_CONFIRMATIONS_OPTION, TIPPING_V1_TOKENS_OPTION, type TipToken } from "./contract.js";
 
 // The contract that accepts the default fees in front of the fee Safe (bitsocialnet/fee-forwarder). A
 // native fee carries the parent binding as data, and a Safe rejects a send that carries data, so the fee
@@ -37,5 +37,7 @@ export const defaultOptions = {
   [TIPPING_V1_TOKENS_OPTION]: JSON.stringify(defaultTokens)
 } satisfies Record<string, string>;
 
-// The options a client has to be able to read.
-export const defaultPublicOptions: string[] = [TIPPING_V1_TOKENS_OPTION];
+// The options a client has to be able to read. The default setup sets no tipping/v1/minConfirmations, and
+// pkc-js publishes only the options that are set, so listing it publishes nothing until an owner sets it.
+// It is listed so that the edit that sets it is not refused for leaving it private.
+export const defaultPublicOptions: string[] = [TIPPING_V1_TOKENS_OPTION, TIPPING_V1_MIN_CONFIRMATIONS_OPTION];
