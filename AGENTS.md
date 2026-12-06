@@ -7,7 +7,7 @@ Reference source files:
 - `@pkcprotocol/pkc-js/src/challenges.ts` and `docs/protocol/challenge-authoring.md` for the challenge API.
 - `src/contract.ts` holds everything a client and a community node must agree on. It has no pkc-js import.
 - `src/index.ts` exports the challenge (the factory as the default export, and its parts by name) and the default settings of `src/default-config.ts` (`defaultOptions`, `defaultPublicOptions`), which a community node uses to set the challenge up. Nothing from `src/contract.ts` or `src/wallet-proof.ts` is exported. UI clients copy the README's code snippets instead of importing from this package.
-- `src/default-config.ts` holds real mainnet addresses. Change one only after checking it against the chain, and keep the README's default setup (the JSON file and the table under Configuration) in step with it.
+- `src/default-config.ts` holds real mainnet addresses. Change one only after checking it against the chain, and keep the README's default setup (the table under "The default setup" and the JSON file under "With bitsocial-cli") in step with it.
 
 Workflow:
 
