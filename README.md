@@ -410,7 +410,7 @@ Proofs signed with the earlier draft string that does not name `walletAddress`, 
 - **A tip payment is recognisable on chain.** The suffix marks the transaction as a tip, whether or not the community shows it. Anyone who holds a comment's CID can hash it and match the payment to that comment, even when the reply was rejected or the tip is hidden.
 - **Communities that hide authors.** Tipping does not work in a community that replaces author identities (`features.pseudonymityMode`), and the community node refuses to combine the two: an edit that leaves a community with both the tipping challenge and `pseudonymityMode` is rejected, whichever of the two it changes. Such a community stores and serves each comment under an alias key and without `author.wallets`, so a comment there has no proven wallet, and a tip it accepted could not be displayed by any client.
 
-  The refusal is wider than the problem. Such a community keeps the identity of its owner, admins and moderators, so a tip from one of them to another would verify and display. It is refused with the rest, because a tip from a regular author to one of them would pass every check and then be served under an alias key, where the check in [Read a tip record](#5-read-a-tip-record) fails in every client. A client SHOULD still not offer a tip in a community that has `features.pseudonymityMode` set: another implementation of this contract may not refuse it.
+  The refusal is wider than the problem. Such a community keeps the identity of its owner, admins and moderators, so a tip from one of them to another would verify and display. It is refused with the rest, because a tip from a regular author to one of them would pass every check and then be served under an alias key, where the check in [Read a tip record](#5-read-a-tip-record) fails in every client. Another implementation of this contract may not refuse it, so what a client does in a community that sets `features.pseudonymityMode` is in [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip).
 
   Three things stand in the way of supporting it in v1:
   - **An aliased recipient has no wallet.** The node keeps the real public key and name of an aliased author, but not their `author.wallets`, so rule 6 of [What a valid tip is](#what-a-valid-tip-is) always rejects. The tipper's side is not the problem: the challenge runs on the original request, before the alias is applied, so it sees the tipper's own `author.wallets`.
@@ -430,7 +430,7 @@ Proofs signed with the earlier draft string that does not name `walletAddress`, 
 | Checking a tip record against the chain | [Verifying a tip against the chain](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#verifying-a-tip-against-the-chain) |
 | Totals, counts and ordering | [Totals and counts](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#totals-and-counts) |
 
-The snippets below are tested: the end-to-end tests in `test/e2e/` are written from them and publish through a real pkc-js community.
+The end-to-end tests in `test/e2e/` hold copies of `getTippingConfig`, `parseMinConfirmations`, `pickRecipientAddress`, `getOwedFees` and `buildTipClaim`, and publish with them through a real pkc-js community.
 
 ### 1. Find out whether the community accepts tips
 
@@ -460,8 +460,7 @@ function getTippingConfig(community) {
 // Chain ID to the confirmations a claimed transaction needs there. A chain ID that is missing needs 1.
 // Returns undefined when the option is present and not valid: the community accepts no tips then.
 function parseMinConfirmations(raw, tokens) {
-  // This package publishes an empty string when the option is listed in publicOptions and left unset.
-  if (raw === undefined || raw === "") return {};
+  if (raw === undefined) return {};
   let parsed;
   try {
     parsed = JSON.parse(raw);
