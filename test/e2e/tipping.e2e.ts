@@ -931,8 +931,8 @@ describe("a community that requires confirmations", () => {
     const post = await createPost(recipient, strict);
 
     // What a client reads to know how long to wait.
-    const challenge = (strict.challenges ?? [])[getChallengeIndex(strict)];
-    const required = JSON.parse(challenge?.publicOptions?.["tipping/v1/minConfirmations"] as string)[String(E2E_CHAIN_ID)];
+    const config = getTippingConfig(strict as unknown as { challenges?: PublishedChallenge[] });
+    const required = config?.minConfirmations[String(E2E_CHAIN_ID)];
     expect(required).toBe(3);
 
     // anvil mines a block per transaction: the fee now has 2 confirmations, the tip 1.
