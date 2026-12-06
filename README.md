@@ -543,7 +543,7 @@ function pickRecipientAddress(validEntries, userAddresses, token) {
 }
 ```
 
-When it returns `undefined`, do not offer a tip in that token.
+When it returns `undefined`, no wallet of the recipient qualifies for that token. What a client does then is in [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip).
 
 ### 3. Send the payment
 
@@ -642,7 +642,7 @@ const reply = await pkc.createComment({
 
 | The message says | What to do |
 |---|---|
-| A transaction "is not mined yet", or "has N of the M confirmations" | Wait, then publish the same signed publication again, with the same pre-answer. The community counts with its own RPC, which can be a block behind yours |
+| A transaction "is not mined yet", or "has N of the M confirmations" | Wait, then publish the same signed publication again, with the same pre-answer. The community counts with its own RPC, which can be a block behind yours. This package also answers "is not mined yet" for a transaction that was dropped, or replaced at the same nonce to speed it up. Waiting does not help then: the replacement has another hash, so publish again with a claim that names the hash that was mined |
 | A transaction "is held for another publication" | The first publication that claimed it can still land. Publish again later. The message gives a time when this node knows one |
 | A transaction "has already been used for a tip" | Final. The first publication landed |
 | "feeTxHashes has no key for that recipient" | Add the recipient named in the message to `feeTxHashes`, and publish again |
@@ -889,7 +889,7 @@ Chain IDs with a built-in public RPC: 1 (Ethereum), 10 (OP Mainnet), 56 (BNB Sma
 
 **Do not name this challenge in the `exclude` of another challenge.** An `exclude` item with `challenges: [<index>]` excuses an author from a challenge when the challenges it names have succeeded. The tipping challenge succeeds for every publication that carries no tip claim, except a comment that [carries its own `tip` field](#a-comment-cannot-carry-tip), so `exclude: [{ challenges: [<tipping index>] }]` on a captcha, meant as "tippers skip the captcha", excuses everyone who does not tip, and the captcha stops running. The index is the challenge's place in `settings.challenges`, so the check runs again when an edit reorders the list.
 
-**Set the challenge once.** A client sends its tip claim under the index of the first challenge that publishes `tipping/v1/tokens`. A second tipping challenge never receives a claim, so its tokens, fees and minimums would be published and never applied. Everything an owner may want to vary is per token or per chain ID inside one challenge. BSIP-24 only says a community should not configure more than one. This package refuses it, and recognises the other entry by its `tipping/v1/tokens` option, whatever package it names.
+**Set the challenge once.** A client sends its tip claim to one challenge only: which one is in [Identifying the contract](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#identifying-the-contract). A second tipping challenge never receives a claim, so its tokens, fees and minimums would be published and never applied. Everything an owner may want to vary is per token or per chain ID inside one challenge. BSIP-24 only says a community should not configure more than one. This package refuses it, and recognises the other entry by its `tipping/v1/tokens` option, whatever package it names.
 
 Settings are checked when they are saved. The edit is rejected when:
 
