@@ -660,7 +660,7 @@ const reply = await pkc.createComment({
 | The tip "owes a fee of …" | The fee is missing or too small in the transaction the claim gives for it. Only that transaction is read. If the fee was already paid in another transaction, name that one in `feeTxHashes` and publish again, and do not pay twice. Otherwise send it, in a new transaction that ends with the same suffix, and name that one |
 | "A tip cannot be paid to a fee's recipient", or the tip is "too small" or "below this community's minimum" | Final for that payment. A client that follows [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip) and [Paying](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#paying) sends none of the three. `pickRecipientAddress` covers the first. The other two are comparisons the client makes before it pays, with `getOwedFees` and the entry's `minAmount` |
 
-A community rejects a publication whose `timestamp` is more than five minutes from its clock, so the same signed publication can be sent again for five minutes only. After that the client signs a new reply, just before publishing it, and sends the same claim.
+A community rejects a publication whose `timestamp` is more than five minutes from its clock, so the same signed publication can be sent again for five minutes at most, and for less when the community's clock is ahead of the client's. When the community rejects the timestamp, the client signs a new reply, just before publishing it, and sends the same claim.
 
 **How long this package holds a transaction.** A transaction is held for the publication that first claimed it, and that publication can always claim it again.
 
