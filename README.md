@@ -831,7 +831,7 @@ To take no fee of your own, pass `defaultOptions` as they are.
 
 ### From a clone
 
-Run `npm install` and `npm run build`, then register the default export of `dist/index.js` the same way.
+Run `npm install` and `npm run build`, then follow [With pkc-js, without RPC](#with-pkc-js-without-rpc), importing from `dist/index.js` in place of `@bitsocial/tipping-challenge`. Do both parts: registering the default export does not set the challenge on a community, the `community.edit` call does.
 
 ## Configuration
 
