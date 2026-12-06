@@ -664,7 +664,25 @@ To show a total on a comment, sum the verified tips of its loaded replies, per `
 
 ## Installation
 
-The challenge runs on the community node. The node needs pkc-js 0.0.171 or later, which shows the challenge the community when its settings are checked, and Node.js 22.19 or later, which is what pkc-js requires. The package is ESM-only. Install it in one of the ways below, then set it on the community as [Configuration](#configuration) describes.
+The challenge runs on the community node. The node needs pkc-js 0.0.171 or later, which shows the challenge the community when its settings are checked, and Node.js 22.19 or later, which is what pkc-js requires. The package is ESM-only. Install it in one of the ways below. Each one sets the challenge up with the [default setup](#the-default-setup), and [Configuration](#configuration) describes every option.
+
+### The default setup
+
+The contract names no token and no fee recipient. This package suggests a default, on Ethereum mainnet only:
+
+| Token | `minAmount` | Default fee | Fee's recipient |
+|---|---|---|---|
+| Native ETH | 0.0001 ETH (`"100000000000000"`) | 2.5% | `0x44b3E486B9C9BeeA3898F11a67928BaD07E56ebc`, the [fee forwarder](https://github.com/bitsocialnet/fee-forwarder) in front of the Bitsocial fee Safe |
+| `$BSO` (`0xB50cea4c109dc223A10d44c14f521CaeD91DaB5A`) | 1 BSO (`"1000000000000000000"`) | 2.5% | `0x0000000000000000000000000000000000000000`: the fee is burned with `burn(uint256)`, which lowers the supply |
+
+- **It has to be written into the settings.** pkc-js publishes only the options an owner set, so a challenge added with no options publishes no token list and accepts no tips. The package cannot fill the default in when the challenge runs.
+- **The package exports it** as `defaultOptions` (the token list, as the JSON text the option takes) and `defaultPublicOptions` (the options to publish).
+- **Your own fee is not in it**, because the package cannot know your address. The commands below add it as the second fee of each entry, at 2.5%. Replace `0xYOUR_ADDRESS` with your address, or remove that member to take no fee. An entry has at most two fees.
+- **Do not use the wallet you want to be tipped at as `0xYOUR_ADDRESS`.** [A tip paid to a fee's recipient is rejected](#fees), so the wallet that receives your fee cannot be tipped in that token. Use a second wallet for one of the two.
+- **The minimums are low on purpose.** They keep out zero-amount and dust tips. Raise them to set a real floor.
+- **Set your own `rpcUrls`** for chain ID 1. The built-in endpoint is shared and rate-limited.
+
+None of these numbers is part of `tipping/v1`. An owner can change any of them.
 
 ### With bitsocial-cli
 
@@ -683,7 +701,8 @@ The token list is a JSON string, which is awkward to pass as a command line flag
       {
         "name": "@bitsocial/tipping-challenge",
         "options": {
-          "tipping/v1/tokens": "[{\"chainId\":1,\"type\":\"native\",\"minAmount\":\"1000000000000000\"}]"
+          "tipping/v1/tokens": "[{\"chainId\":1,\"type\":\"native\",\"minAmount\":\"100000000000000\",\"fees\":{\"0x44b3E486B9C9BeeA3898F11a67928BaD07E56ebc\":{\"percent\":\"2.5\"},\"0xYOUR_ADDRESS\":{\"percent\":\"2.5\"}}},{\"chainId\":1,\"type\":\"erc20\",\"address\":\"0xB50cea4c109dc223A10d44c14f521CaeD91DaB5A\",\"minAmount\":\"1000000000000000000\",\"fees\":{\"0x0000000000000000000000000000000000000000\":{\"percent\":\"2.5\"},\"0xYOUR_ADDRESS\":{\"percent\":\"2.5\"}}}]",
+          "rpcUrls": "{\"1\":\"https://your-eth-node.example\"}"
         },
         "publicOptions": ["tipping/v1/tokens"]
       }
@@ -692,9 +711,13 @@ The token list is a JSON string, which is awkward to pass as a command line flag
 }
 ```
 
+This is the [default setup](#the-default-setup) with your own fee added. Replace `0xYOUR_ADDRESS`, in both places, and the RPC URL before running:
+
 ```bash
 bitsocial community edit your-community.bso --jsonFile tipping.json
 ```
+
+The edit is refused while `0xYOUR_ADDRESS` is still in the file, since it is not an address. The RPC URL is not checked when the settings are saved: while `https://your-eth-node.example` is still in the file the edit is accepted and every tip is then rejected, because the node cannot reach that endpoint. Replace it with your endpoint, or delete the `rpcUrls` line, and the comma that ends the line before it, to use the [built-in public RPC](#configuration).
 
 The CLI merges the file into the community's current settings, so other settings are kept. Arrays are the exception: `--jsonFile` replaces the whole `settings.challenges` array, so list the community's other challenges in the file too.
 
@@ -716,10 +739,29 @@ const pkc = await PKC({ pkcRpcClientsOptions: ["ws://localhost:9138"] });
 pkc.on("error", (error) => console.error(error));
 const community = await pkc.createCommunity({ address: "your-community.bso" });
 
+// The default setup: native ETH with its fee to the fee forwarder, and $BSO with its fee burned.
+const OWNER = "0xYOUR_ADDRESS"; // receives your own fee. Not the wallet you want to be tipped at.
+const ownerFee = { [OWNER]: { percent: "2.5" } };
+
 const tipping = {
   name: "@bitsocial/tipping-challenge",
   options: {
-    "tipping/v1/tokens": JSON.stringify([{ chainId: 1, type: "native", minAmount: "1000000000000000" }])
+    "tipping/v1/tokens": JSON.stringify([
+      {
+        chainId: 1,
+        type: "native",
+        minAmount: "100000000000000",
+        fees: { "0x44b3E486B9C9BeeA3898F11a67928BaD07E56ebc": { percent: "2.5" }, ...ownerFee }
+      },
+      {
+        chainId: 1,
+        type: "erc20",
+        address: "0xB50cea4c109dc223A10d44c14f521CaeD91DaB5A",
+        minAmount: "1000000000000000000",
+        fees: { "0x0000000000000000000000000000000000000000": { percent: "2.5" }, ...ownerFee }
+      }
+    ]),
+    rpcUrls: JSON.stringify({ "1": "https://your-eth-node.example" })
   },
   publicOptions: ["tipping/v1/tokens"]
 };
@@ -752,11 +794,36 @@ import tippingChallenge from "@bitsocial/tipping-challenge";
 PKC.challenges["@bitsocial/tipping-challenge"] = tippingChallenge;
 ```
 
-Then call `community.edit` as in the RPC example above, keeping the current settings and challenges the same way.
+Then call `community.edit` as in the RPC example above, keeping the current settings and challenges the same way. Here the package is installed where the code runs, so the default setup can be taken from its exports and not typed out:
+
+```ts
+import { defaultOptions, defaultPublicOptions } from "@bitsocial/tipping-challenge";
+
+const OWNER = "0xYOUR_ADDRESS"; // receives your own fee. Not the wallet you want to be tipped at.
+
+// Your own fee, as the second fee of each default entry.
+const defaultTokens = JSON.parse(defaultOptions["tipping/v1/tokens"]) as { fees?: Record<string, unknown> }[];
+const tokens = defaultTokens.map((token) => ({
+  ...token,
+  fees: { ...token.fees, [OWNER]: { percent: "2.5" } }
+}));
+
+const tipping = {
+  name: "@bitsocial/tipping-challenge",
+  options: {
+    ...defaultOptions,
+    "tipping/v1/tokens": JSON.stringify(tokens),
+    rpcUrls: JSON.stringify({ "1": "https://your-eth-node.example" })
+  },
+  publicOptions: defaultPublicOptions
+};
+```
+
+To take no fee of your own, pass `defaultOptions` as they are.
 
 ### From a clone
 
-Run `npm install` and `npm run build`, then register the default export of `dist/index.js` the same way.
+Run `npm install` and `npm run build`, then follow [With pkc-js, without RPC](#with-pkc-js-without-rpc), importing from `dist/index.js` in place of `@bitsocial/tipping-challenge`. Do both parts: registering the default export does not set the challenge on a community, the `community.edit` call does.
 
 ## Configuration
 
