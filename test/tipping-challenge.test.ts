@@ -143,6 +143,21 @@ describe("the claim", () => {
     expectFailure(await run(request, buildSettings({ tokens: "[" })), /Invalid tipping challenge settings/);
   });
 
+  // validateChallengeSettings refuses such an option, so this is one saved before that check. BSIP-24: when
+  // the option is present and breaks its rules, the community accepts no tips.
+  it("accepts no tip while tipping/v1/minConfirmations is invalid, on any chain ID", async () => {
+    for (const minConfirmations of ['{"1":0}', '{"1":"2"}', '{"01":2}', '{"137":2}', "[2]", "not json"]) {
+      const settings = buildSettings({ tokens: [native, usdc, { chainId: 8453, type: "native" }], minConfirmations });
+      for (const chainId of [1, 8453]) {
+        const hash = chain.add(newTxHash(), { from, to, value: 10n });
+        const result = await run(await makeRequest(tipper, { tip: { chainId, txHash: hash } }), settings);
+        expectFailure(result, /Invalid tipping challenge settings: tipping\/v1\/minConfirmations/);
+      }
+    }
+    expect(chain.requests).toEqual([]);
+    expect(community.storage.size).toBe(0);
+  });
+
   it("rejects a malformed claim", async () => {
     expectFailure(await run(await makeRequest(tipper, { tip: "0xabc" })), /Invalid tip: tip must be an object/);
     expectFailure(await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: "0x12" } })), /tip.txHash/);
@@ -756,6 +771,49 @@ describe("accepted tips", () => {
     expect(USDC).not.toBe(USDC.toLowerCase());
     const result = await run(await makeRequest(tipper, { tip: { chainId: 1, txHash: usdcTip() } }), settings);
     expect(result).toMatchObject({ success: true });
+  });
+});
+
+describe("addresses in the tip record", () => {
+  // BSIP-24: a community writes address values with their EIP-55 checksum and the keys of fees in lowercase,
+  // whatever form the wallets, the token list and the claim wrote them in.
+  it("writes every address value with its checksum and every fees key in lowercase", async () => {
+    const lower = (address: string): string => address.toLowerCase();
+    await addParentComment(community, recipient, { wallets: { eth: await signWallet(recipient, { address: lower(to) }) } });
+    const settings = buildSettings({
+      tokens: [{ chainId: 1, type: "erc20", address: lower(USDC), fees: { [FEE_RECIPIENT]: { amount: "5" } } }]
+    });
+    const hash = chain.add(newTxHash(), {
+      from,
+      to: USDC,
+      // A real RPC gives a log's address in lowercase.
+      logs: [erc20Transfer(lower(USDC) as Address, from, to, 1000n), erc20Transfer(lower(USDC) as Address, from, FEE_RECIPIENT, 5n)]
+    });
+    const request = await makeRequest(tipper, {
+      tip: { chainId: 1, txHash: `0x${hash.slice(2).toUpperCase()}`, feeTxHashes: { [FEE_RECIPIENT]: `0x${hash.slice(2).toUpperCase()}` } },
+      wallets: { eth: await signWallet(tipper, { address: lower(from) }) }
+    });
+
+    const result = await run(request, settings);
+    expect(result).toEqual({
+      success: true,
+      commentUpdate: {
+        tip: {
+          contract: "tipping/v1",
+          chainId: 1,
+          txHash: hash,
+          type: "erc20",
+          token: USDC,
+          from,
+          to,
+          amount: "1000",
+          fees: { [FEE_KEY]: { token: USDC, amount: "5", txHash: hash } }
+        }
+      }
+    });
+    // The fixtures are mixed case, so the assertions above tell checksum form from lowercase.
+    for (const address of [USDC, from, to]) expect(address).not.toBe(lower(address));
+    expect(hash).toBe(hash.toLowerCase());
   });
 });
 
