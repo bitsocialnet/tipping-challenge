@@ -646,7 +646,7 @@ const reply = await pkc.createComment({
 | A transaction "is held for another publication" | The first publication that claimed it can still land. Publish again later. The message gives a time when this node knows one |
 | A transaction "has already been used for a tip" | Final. The first publication landed |
 | "feeTxHashes has no key for that recipient" | Add the recipient named in the message to `feeTxHashes`, and publish again |
-| The tip "owes a fee of …" | The fee is missing or too small in the transaction the claim gives for it. Send it, in a new transaction that ends with the same suffix, and name that one |
+| The tip "owes a fee of …" | The fee is missing or too small in the transaction the claim gives for it. Only that transaction is read. If the fee was already paid in another transaction, name that one in `feeTxHashes` and publish again, and do not pay twice. Otherwise send it, in a new transaction that ends with the same suffix, and name that one |
 | "A tip cannot be paid to a fee's recipient", or the tip is "too small" or "below this community's minimum" | Final for that payment. A client that follows [Offering a tip](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#offering-a-tip) and [Paying](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-24.md#paying) sends none of the three. `pickRecipientAddress` covers the first. The other two are comparisons the client makes before it pays, with `getOwedFees` and the entry's `minAmount` |
 
 A community rejects a publication whose `timestamp` is more than five minutes from its clock, so the same signed publication can be sent again for five minutes only. After that the client signs a new reply, just before publishing it, and sends the same claim.
@@ -831,7 +831,7 @@ To take no fee of your own, pass `defaultOptions` as they are.
 
 ### From a clone
 
-Run `npm install` and `npm run build`, then register the default export of `dist/index.js` the same way.
+Run `npm install` and `npm run build`, then follow [With pkc-js, without RPC](#with-pkc-js-without-rpc), importing from `dist/index.js` in place of `@bitsocial/tipping-challenge`. Do both parts: registering the default export does not set the challenge on a community, the `community.edit` call does.
 
 ## Configuration
 
