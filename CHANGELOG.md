@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.5.0](https://github.com/bitsocialnet/tipping-challenge/compare/v0.4.0...v0.5.0) (2026-12-06)
+
+### ⚠ BREAKING CHANGES
+
+* the `fee` member of a token entry, the
+`tipping/v1/feeRecipient` option, the `feeTxHash` member of a claim and
+the `fee` member of a tip record are replaced by `fees`, `feeTxHashes`
+and `fees`. A list or a claim in the earlier format is rejected.
+
+### Features
+
+* export a default config and document the default setup ([a02e61c](https://github.com/bitsocialnet/tipping-challenge/commit/a02e61cb2f248d8e495cad926734f0fd0f243724)), closes [#31](https://github.com/bitsocialnet/tipping-challenge/issues/31)
+* key fees by recipient and make every declared fee owed ([770be43](https://github.com/bitsocialnet/tipping-challenge/commit/770be435f14f17c7bf0d6827e8c018d80ad476d6)), closes [bitsocialnet/BSIPs#80](https://github.com/bitsocialnet/BSIPs/issues/80) [#30](https://github.com/bitsocialnet/tipping-challenge/issues/30) [#39](https://github.com/bitsocialnet/tipping-challenge/issues/39) [#42](https://github.com/bitsocialnet/tipping-challenge/issues/42) [#43](https://github.com/bitsocialnet/tipping-challenge/issues/43)
+
+### Bug Fixes
+
+* keep the token list's key in the type of defaultOptions ([4bf73e5](https://github.com/bitsocialnet/tipping-challenge/commit/4bf73e5e7477d065eeffae8860e870f7517d9fee))
+
 ## [0.4.0](https://github.com/bitsocialnet/tipping-challenge/compare/v0.3.3...v0.4.0) (2026-12-05)
 
 ### ⚠ BREAKING CHANGES
