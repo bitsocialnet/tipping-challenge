@@ -9,7 +9,6 @@ import { concatHex, isAddress, keccak256, stringToHex, type Hex } from "viem";
 export const TIPPING_V1_CONTRACT = "tipping/v1";
 
 export const TIPPING_V1_TOKENS_OPTION = "tipping/v1/tokens";
-export const TIPPING_V1_FEE_RECIPIENT_OPTION = "tipping/v1/feeRecipient";
 export const TIPPING_V1_MIN_CONFIRMATIONS_OPTION = "tipping/v1/minConfirmations";
 
 // A transaction has one confirmation as soon as it is in a block, so this is what a chain ID gets when the
@@ -20,6 +19,10 @@ export const WALLET_DOMAIN_SEPARATOR = "bitsocial-author-wallet";
 export const WALLET_SIGNATURE_TYPE = "eip191";
 
 export const MAX_TOKENS = 64;
+
+// A token entry names at most two fees, and a claim at most two fee transactions. A native fee is a
+// transaction of its own, so each fee can add one to what a tipper sends.
+export const MAX_FEES = 2;
 
 // The parent binding: a fixed 65-byte ERC-8021 schema-2 suffix that every claimed transaction, tip or
 // fee, must end with. Its CBOR map holds one metadata entry, m["bso-tip"], with the 32 raw bytes of
@@ -70,13 +73,26 @@ export interface TipToken {
   type: TipTokenType;
   address?: string;
   minAmount?: string;
-  fee?: TipFee;
+  // From a fee's recipient, as a lowercase address, to what that recipient is owed. One or two members.
+  // parseTipTokens brings the keys to lowercase, whatever form the owner wrote them in.
+  fees?: Record<string, TipFee>;
 }
 
 export interface TipClaim {
   chainId: number;
   txHash: string;
-  feeTxHash?: string;
+  // From a fee's recipient, as a lowercase address, to the lowercase hash of the transaction that
+  // carries that fee. The hash is txHash itself when the fee is in the tip's transaction.
+  feeTxHashes?: Record<string, string>;
+}
+
+// One fee of a verified tip, as written into the tip record under its recipient.
+export interface VerifiedTipFee {
+  // The ERC-20 the fee was paid in. Absent for a fee in the native coin.
+  token?: string;
+  // What was paid, which can be more than what was owed.
+  amount: string;
+  txHash: string;
 }
 
 // What the challenge writes into the tip reply's comment update.
@@ -91,17 +107,13 @@ export interface VerifiedTip {
   to: string;
   amount?: string;
   tokenId?: string;
-  fee?: {
-    txHash: string;
-    to: string;
-    amount: string;
-    token?: string;
-  };
+  // Keyed by the fee's recipient, as a lowercase address. One member per fee of the token entry.
+  fees?: Record<string, VerifiedTipFee>;
 }
 
 const TOKEN_TYPES: readonly TipTokenType[] = ["native", "erc20", "erc721"];
-const TOKEN_KEYS = ["chainId", "type", "address", "minAmount", "fee"];
-const CLAIM_KEYS = ["chainId", "txHash", "feeTxHash"];
+const TOKEN_KEYS = ["chainId", "type", "address", "minAmount", "fees"];
+const CLAIM_KEYS = ["chainId", "txHash", "feeTxHashes"];
 
 const ADDRESS_REGEXP = /^0x[0-9a-fA-F]{40}$/;
 const TX_HASH_REGEXP = /^0x[0-9a-fA-F]{64}$/;
@@ -126,7 +138,8 @@ export const isLiteralAddress = (value: unknown): value is string =>
 
 // An address an owner typed into the settings. Mixed case must carry a valid EIP-55 checksum, so one wrong
 // character in a token or fee address is caught at edit time instead of sending fees nowhere. All
-// lowercase is accepted as pasted from a block explorer.
+// lowercase is accepted as pasted from a block explorer. The keys of a claim's feeTxHashes follow the
+// same rule.
 export const isConfigAddress = (value: unknown): value is string => isLiteralAddress(value) && isAddress(value);
 
 const CONFIG_ADDRESS_HINT = "a 0x address, all lowercase or with a valid checksum";
@@ -157,7 +170,7 @@ const parsePercent = (value: unknown, where: string): bigint => {
   const [whole = "0", fraction = ""] = value.split(".");
   const scaled = BigInt(whole) * PERCENT_SCALE + BigInt(fraction.padEnd(4, "0"));
   if (scaled === 0n) {
-    throw new Error(`${where} must be greater than 0. Leave fee out to charge nothing`);
+    throw new Error(`${where} must be greater than 0. Leave the fee out to charge nothing`);
   }
   if (scaled > 100n * PERCENT_SCALE) {
     throw new Error(`${where} must not exceed 100`);
@@ -195,9 +208,11 @@ const parseFee = (fee: unknown, type: TipTokenType, where: string): TipFee => {
   parsePositiveInteger(fee["amount"], `${where}.amount`);
 
   if (type === "erc721") {
+    // Without token the fee is paid in the chain's native coin.
+    if (fee["token"] === undefined) return { amount: fee["amount"] as string };
     if (!isConfigAddress(fee["token"])) {
       throw new Error(
-        `${where}.token is required for an erc721 token and must be the address of the ERC-20 the fee is paid in: ${CONFIG_ADDRESS_HINT}`
+        `${where}.token must be the address of the ERC-20 the fee is paid in (${CONFIG_ADDRESS_HINT}). Leave it out for a fee in the native coin`
       );
     }
     return { amount: fee["amount"] as string, token: fee["token"] };
@@ -207,6 +222,34 @@ const parseFee = (fee: unknown, type: TipTokenType, where: string): TipFee => {
     throw new Error(`${where}.token is only for an erc721 token: a ${type} fee is paid in the tipped token`);
   }
   return { amount: fee["amount"] as string };
+};
+
+// Parses the `fees` member of a token entry: an object from a fee's recipient to what it is owed. Returns
+// it keyed by the recipients in lowercase, in the order they were written.
+const parseFees = (fees: unknown, type: TipTokenType, where: string): Record<string, TipFee> => {
+  if (!isPlainObject(fees)) {
+    throw new Error(`${where} must be an object from a fee recipient's address to its fee, e.g. {"0x…": {"percent": "2.5"}}`);
+  }
+  const recipients = Object.keys(fees);
+  if (recipients.length === 0) {
+    throw new Error(`${where} has no member. Leave fees out to charge nothing`);
+  }
+  if (recipients.length > MAX_FEES) {
+    throw new Error(`${where} has ${recipients.length} fees, the maximum is ${MAX_FEES}`);
+  }
+
+  const parsed: Record<string, TipFee> = {};
+  for (const recipient of recipients) {
+    if (!isConfigAddress(recipient)) {
+      throw new Error(`${where} has the key "${recipient}", which is not a fee recipient's address: ${CONFIG_ADDRESS_HINT}`);
+    }
+    const key = recipient.toLowerCase();
+    if (parsed[key] !== undefined) {
+      throw new Error(`${where} names the recipient ${key} twice, in two letter cases: list each recipient once`);
+    }
+    parsed[key] = parseFee(fees[recipient], type, `${where}["${recipient}"]`);
+  }
+  return parsed;
 };
 
 export const tokenKey = (token: Pick<TipToken, "chainId" | "type" | "address">): string =>
@@ -256,7 +299,7 @@ export const parseTipTokens = (raw: string | undefined): TipToken[] => {
       }
     }
 
-    const { chainId, type, address, minAmount, fee } = entry;
+    const { chainId, type, address, minAmount, fees } = entry;
 
     if (!isChainId(chainId)) {
       throw new Error(`${where}.chainId must be ${CHAIN_ID_HINT}, got ${JSON.stringify(chainId)}`);
@@ -289,8 +332,9 @@ export const parseTipTokens = (raw: string | undefined): TipToken[] => {
       token.minAmount = minAmount as string;
     }
 
-    if (fee !== undefined) {
-      token.fee = parseFee(fee, tokenType, `${where}.fee`);
+    if (fees !== undefined) {
+      token.fees = parseFees(fees, tokenType, `${where}.fees`);
+
     }
 
     const key = tokenKey(token);
@@ -346,37 +390,43 @@ export const parseMinConfirmations = (raw: string | undefined, tokens: readonly 
   return byChainId;
 };
 
-export const tokensHaveFee = (tokens: readonly TipToken[]): boolean => tokens.some((token) => token.fee !== undefined);
+// floor(amount × percent / 100), in integers. `percent` is a string such as "2.5".
+const getPercentageOf = (amount: bigint, percent: string): bigint =>
+  (amount * parsePercent(percent, "percent")) / (100n * PERCENT_SCALE);
 
-// The fee a tip of `amount` owes under `token`'s rule. Percentages round down. `feeToken` undefined means
-// the fee is paid in the chain's native coin. Returns undefined when nothing is owed.
-export const getRequiredFee = (
-  token: TipToken,
-  amount: bigint
-): { amount: bigint; feeToken: string | undefined } | undefined => {
-  const fee = token.fee;
-  if (!fee) return undefined;
+export interface RequiredFee {
+  // The fee's recipient, as a lowercase address.
+  recipient: string;
+  // What the tip owes this recipient. A percentage rounds down, so this can be 0, and a tip for which a
+  // fee comes to 0 is rejected.
+  amount: bigint;
+  // The ERC-20 the fee is paid in. undefined means the chain's native coin.
+  feeToken: string | undefined;
+}
 
-  if ("percent" in fee) {
-    const owed = (amount * parsePercent(fee.percent, "fee.percent")) / (100n * PERCENT_SCALE);
-    if (owed === 0n) return undefined;
-    return { amount: owed, feeToken: token.address };
-  }
-
-  return {
-    amount: BigInt(fee.amount),
-    feeToken: token.type === "erc721" ? fee.token : token.address
-  };
-};
+// The fees a tip of `amount` owes under `token`'s entry, one per recipient, in the order the entry lists
+// them. Each is computed from the tip alone: no fee is a share of another. A tip owes every one of them.
+export const getRequiredFees = (token: TipToken, amount: bigint): RequiredFee[] =>
+  Object.entries(token.fees ?? {}).map(([recipient, fee]) => {
+    if ("percent" in fee) {
+      return { recipient, amount: getPercentageOf(amount, fee.percent), feeToken: token.address };
+    }
+    return {
+      recipient,
+      amount: BigInt(fee.amount),
+      // A flat fee on an NFT is paid in the named ERC-20, or in the native coin when none is named.
+      feeToken: token.type === "erc721" ? fee.token : token.address
+    };
+  });
 
 // Parses the challenge answer a client sends as its tip claim: the JSON text of
-// `{ chainId, txHash, feeTxHash? }`. Challenge answers are strings, so the object travels serialised.
+// `{ chainId, txHash, feeTxHashes? }`. Challenge answers are strings, so the object travels serialised.
 export const parseTipClaimAnswer = (answer: string): TipClaim => {
   let value: unknown;
   try {
     value = JSON.parse(answer);
   } catch {
-    throw new Error("the tip claim must be JSON text: { chainId, txHash, feeTxHash? }");
+    throw new Error("the tip claim must be JSON text: { chainId, txHash, feeTxHashes? }");
   }
   return parseTipClaim(value);
 };
@@ -386,7 +436,7 @@ export const parseTipClaimAnswer = (answer: string): TipClaim => {
 // update, and a claim must not be able to carry fields that look like that result.
 export const parseTipClaim = (value: unknown): TipClaim => {
   if (!isPlainObject(value)) {
-    throw new Error("tip must be an object: { chainId, txHash, feeTxHash? }");
+    throw new Error("tip must be an object: { chainId, txHash, feeTxHashes? }");
   }
   if (value["chainTicker"] !== undefined) {
     throw new Error(`tip uses chainTicker. A tip claim names its chain by numeric chainId only (${CHAIN_ID_HINT})`);
@@ -396,19 +446,43 @@ export const parseTipClaim = (value: unknown): TipClaim => {
       throw new Error(`tip has an unknown key "${key}". A tip claim only carries ${CLAIM_KEYS.join(", ")}`);
     }
   }
-  const { chainId, txHash, feeTxHash } = value;
+  const { chainId, txHash, feeTxHashes } = value;
   if (!isChainId(chainId)) {
     throw new Error(`tip.chainId must be ${CHAIN_ID_HINT}`);
   }
   if (!isTxHash(txHash)) {
     throw new Error("tip.txHash must be a transaction hash: 0x followed by 64 hex characters");
   }
-  if (feeTxHash !== undefined && !isTxHash(feeTxHash)) {
-    throw new Error("feeTxHash must be a transaction hash: 0x followed by 64 hex characters");
-  }
 
+  // Hashes and recipients are brought to lowercase here, so the same transaction or address written in
+  // two letter cases is one everywhere after this.
   const claim: TipClaim = { chainId, txHash: txHash.toLowerCase() };
-  if (feeTxHash !== undefined) claim.feeTxHash = feeTxHash.toLowerCase();
+  if (feeTxHashes === undefined) return claim;
+
+  if (!isPlainObject(feeTxHashes)) {
+    throw new Error(
+      "tip.feeTxHashes must be an object from a fee recipient's address to the hash of the transaction that carries its fee"
+    );
+  }
+  const recipients = Object.keys(feeTxHashes);
+  if (recipients.length > MAX_FEES) {
+    throw new Error(`tip.feeTxHashes has ${recipients.length} members, the maximum is ${MAX_FEES}`);
+  }
+  claim.feeTxHashes = {};
+  for (const recipient of recipients) {
+    if (!isConfigAddress(recipient)) {
+      throw new Error(`tip.feeTxHashes has the key "${recipient}", which is not an address: ${CONFIG_ADDRESS_HINT}`);
+    }
+    const key = recipient.toLowerCase();
+    if (claim.feeTxHashes[key] !== undefined) {
+      throw new Error(`tip.feeTxHashes names the recipient ${key} twice, in two letter cases`);
+    }
+    const hash = feeTxHashes[recipient];
+    if (!isTxHash(hash)) {
+      throw new Error(`tip.feeTxHashes["${recipient}"] must be a transaction hash: 0x followed by 64 hex characters`);
+    }
+    claim.feeTxHashes[key] = hash.toLowerCase();
+  }
   return claim;
 };
 

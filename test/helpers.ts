@@ -6,7 +6,6 @@ import {
   getKeyAddressFromPublicKey,
   getParentBindingSuffix,
   getWalletMessageToSign,
-  TIPPING_V1_FEE_RECIPIENT_OPTION,
   TIPPING_V1_MIN_CONFIRMATIONS_OPTION,
   TIPPING_V1_TOKENS_OPTION,
   type TipToken
@@ -356,7 +355,6 @@ export const makeRequest = async (
 
 export const buildSettings = (params: {
   tokens?: TipToken[] | string;
-  feeRecipient?: string;
   rpcUrls?: string;
   minConfirmations?: Record<string, unknown> | string;
   publicOptions?: string[];
@@ -365,7 +363,6 @@ export const buildSettings = (params: {
   if (params.tokens !== undefined) {
     options[TIPPING_V1_TOKENS_OPTION] = typeof params.tokens === "string" ? params.tokens : JSON.stringify(params.tokens);
   }
-  if (params.feeRecipient !== undefined) options[TIPPING_V1_FEE_RECIPIENT_OPTION] = params.feeRecipient;
   if (params.rpcUrls !== undefined) options["rpcUrls"] = params.rpcUrls;
   if (params.minConfirmations !== undefined) {
     options[TIPPING_V1_MIN_CONFIRMATIONS_OPTION] =
@@ -377,7 +374,6 @@ export const buildSettings = (params: {
     options,
     publicOptions: params.publicOptions ?? [
       TIPPING_V1_TOKENS_OPTION,
-      ...(params.feeRecipient !== undefined ? [TIPPING_V1_FEE_RECIPIENT_OPTION] : []),
       ...(params.minConfirmations !== undefined ? [TIPPING_V1_MIN_CONFIRMATIONS_OPTION] : [])
     ]
   } as CommunityChallengeSetting;

@@ -1,6 +1,10 @@
 // The two token contracts the end-to-end tests tip with, compiled here with solc so no bytecode blob is
 // checked in. They are test tokens: anyone can mint. Both use Solidity's standard ABI decoder, so they
 // show that an ordinary token accepts a transfer whose calldata is followed by the parent binding.
+//
+// The ERC-20 burns the way $BSO does: a transfer to the zero address reverts, and burn(uint256) emits a
+// Transfer from the holder to the zero address. Its transferMany moves the token to several receivers in
+// one transaction, which stands in for the batch a client builds to carry a tip and its fees together.
 
 import { createRequire } from "node:module";
 import type { Hex } from "viem";
@@ -19,10 +23,24 @@ contract TestErc20 {
     }
 
     function transfer(address to, uint256 amount) external returns (bool) {
+        _transfer(to, amount);
+        return true;
+    }
+
+    function transferMany(address[] calldata to, uint256[] calldata amounts) external {
+        for (uint256 i = 0; i < to.length; i++) _transfer(to[i], amounts[i]);
+    }
+
+    function burn(uint256 amount) external {
+        balanceOf[msg.sender] -= amount;
+        emit Transfer(msg.sender, address(0), amount);
+    }
+
+    function _transfer(address to, uint256 amount) private {
+        require(to != address(0), "transfer to the zero address");
         balanceOf[msg.sender] -= amount;
         balanceOf[to] += amount;
         emit Transfer(msg.sender, to, amount);
-        return true;
     }
 }
 

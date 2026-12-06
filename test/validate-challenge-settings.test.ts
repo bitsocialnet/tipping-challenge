@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { getAddress } from "viem";
 import tippingChallenge, { optionInputs, validateChallengeSettings } from "../src/tipping-challenge.js";
 import {
-  TIPPING_V1_FEE_RECIPIENT_OPTION,
   TIPPING_V1_MIN_CONFIRMATIONS_OPTION,
   TIPPING_V1_TOKENS_OPTION,
   type TipToken
@@ -11,10 +10,10 @@ import { buildSettings, makeLog } from "./helpers.js";
 
 // Placeholder contracts, not real tokens.
 const USDC = getAddress("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0001");
-const FEE_RECIPIENT = "0x1111111111111111111111111111111111111111";
+const FEE_RECIPIENT = getAddress("0xcccccccccccccccccccccccccccccccccccc0001");
 
 const native: TipToken = { chainId: 1, type: "native" };
-const usdcWithFee: TipToken = { chainId: 1, type: "erc20", address: USDC, fee: { percent: "2.5" } };
+const usdcWithFee: TipToken = { chainId: 1, type: "erc20", address: USDC, minAmount: "1000000", fees: { [FEE_RECIPIENT]: { percent: "2.5" } } };
 
 type ValidationCommunity = Parameters<typeof validateChallengeSettings>[0]["community"];
 // The community as pkc-js passes it to the hook: the state the create or edit leaves it in.
@@ -41,7 +40,6 @@ describe("factory", () => {
   it("declares every option it reads, so core accepts them", () => {
     expect(optionInputs.map((input) => input.option)).toEqual([
       TIPPING_V1_TOKENS_OPTION,
-      TIPPING_V1_FEE_RECIPIENT_OPTION,
       TIPPING_V1_MIN_CONFIRMATIONS_OPTION,
       "rpcUrls"
     ]);
@@ -54,8 +52,8 @@ describe("validateChallengeSettings", () => {
     expect(validate({ tokens: [native] })).not.toThrow();
   });
 
-  it("accepts a list with a fee and a published fee recipient", () => {
-    expect(validate({ tokens: [native, usdcWithFee], feeRecipient: FEE_RECIPIENT })).not.toThrow();
+  it("accepts a list with fees, which names its recipients itself", () => {
+    expect(validate({ tokens: [native, usdcWithFee] })).not.toThrow();
   });
 
   // pkc-js skips a challenge for an author matched by an exclude item, so their paid tip is never recorded.
@@ -97,28 +95,51 @@ describe("validateChallengeSettings", () => {
     expect(validate({ tokens: "" })).toThrow(/not valid JSON/);
   });
 
-  it("requires a fee recipient when a token has a fee", () => {
-    expect(validate({ tokens: [usdcWithFee] })).toThrow(/tipping\/v1\/feeRecipient is required/);
-  });
-
-  it("requires the fee recipient to be published when a token has a fee", () => {
-    expect(
-      validate({ tokens: [usdcWithFee], feeRecipient: FEE_RECIPIENT, publicOptions: [TIPPING_V1_TOKENS_OPTION] })
-    ).toThrow(/tipping\/v1\/feeRecipient must be listed in publicOptions/);
-  });
-
-  it("rejects a fee recipient that is not an address", () => {
-    expect(validate({ tokens: [usdcWithFee], feeRecipient: "community.eth" })).toThrow(/must be a 0x address/);
-  });
-
   it("rejects a mixed-case fee recipient whose checksum is wrong, and accepts it in lowercase", () => {
     const mistyped = "0xAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    expect(validate({ tokens: [usdcWithFee], feeRecipient: mistyped })).toThrow(/valid checksum/);
-    expect(validate({ tokens: [usdcWithFee], feeRecipient: mistyped.toLowerCase() })).not.toThrow();
+    const withRecipient = (recipient: string): TipToken => ({ ...native, fees: { [recipient]: { amount: "1" } } });
+    expect(validate({ tokens: [withRecipient(mistyped)] })).toThrow(/valid checksum/);
+    expect(validate({ tokens: [withRecipient(mistyped.toLowerCase())] })).not.toThrow();
   });
 
-  it("rejects a fee recipient when no token has a fee", () => {
-    expect(validate({ tokens: [native], feeRecipient: FEE_RECIPIENT })).toThrow(/no token has a fee/);
+  // A tip for which a fee comes to 0 is rejected, so the smallest tip the entry lets in must owe at least 1.
+  describe("a percentage fee needs a minAmount", () => {
+    const usdcWith = (minAmount: string | undefined, fees: TipToken["fees"]): TipToken => ({
+      chainId: 1,
+      type: "erc20",
+      address: USDC,
+      ...(minAmount !== undefined ? { minAmount } : {}),
+      ...(fees ? { fees } : {})
+    });
+
+    it("refuses an entry with a percentage fee and no minAmount", () => {
+      expect(validate({ tokens: [usdcWith(undefined, { [FEE_RECIPIENT]: { percent: "2.5" } })] })).toThrow(
+        /tipping\/v1\/tokens\[0\]\.minAmount is required because the entry has a percentage fee/
+      );
+      expect(validate({ tokens: [native, { ...native, chainId: 8453, fees: { [FEE_RECIPIENT]: { percent: "1" } } }] })).toThrow(
+        /tipping\/v1\/tokens\[1\]\.minAmount is required/
+      );
+    });
+
+    it("refuses a minAmount on which a percentage fee comes to 0, and accepts the first one on which it is 1", () => {
+      // 2.5% of 39 is 0.975, of 40 is 1.
+      expect(validate({ tokens: [usdcWith("39", { [FEE_RECIPIENT]: { percent: "2.5" } })] })).toThrow(/comes to 0\. Raise minAmount/);
+      expect(validate({ tokens: [usdcWith("40", { [FEE_RECIPIENT]: { percent: "2.5" } })] })).not.toThrow();
+    });
+
+    it("checks every percentage fee of the entry, and names the recipient whose fee comes to 0", () => {
+      const fees = { [FEE_RECIPIENT]: { percent: "2.5" }, "0x0000000000000000000000000000000000000000": { percent: "1" } };
+      // 1% of 99 is 0.99.
+      expect(validate({ tokens: [usdcWith("99", fees)] })).toThrow(/fee to 0x0000000000000000000000000000000000000000 .* comes to 0/);
+      expect(validate({ tokens: [usdcWith("100", fees)] })).not.toThrow();
+    });
+
+    it("asks for no minAmount when every fee is flat, or there is none", () => {
+      expect(validate({ tokens: [usdcWith(undefined, { [FEE_RECIPIENT]: { amount: "500" } })] })).not.toThrow();
+      expect(validate({ tokens: [usdcWith(undefined, undefined)] })).not.toThrow();
+      const nft: TipToken = { chainId: 1, type: "erc721", address: "0x2222222222222222222222222222222222222222", fees: { [FEE_RECIPIENT]: { amount: "500" } } };
+      expect(validate({ tokens: [nft] })).not.toThrow();
+    });
   });
 
   it("rejects an rpcUrls entry that is not an http or WebSocket URL", () => {
