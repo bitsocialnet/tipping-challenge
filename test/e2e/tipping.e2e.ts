@@ -148,6 +148,7 @@ const namedKeys = new Map<string, string>();
 const fakeNameResolver = {
   key: "e2e-in-memory",
   provider: "e2e-in-memory",
+  normalize: ({ name }: { name: string }): string => name,
   canResolve: ({ name }: { name: string }): boolean => name.endsWith(".bso"),
   resolve: async ({ name }: { name: string }): Promise<{ publicKey: string } | undefined> => {
     const publicKey = namedKeys.get(name);

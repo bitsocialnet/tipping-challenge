@@ -935,6 +935,8 @@ Every client of the node's RPC server can read that buffer, so no line carries p
 
 ## Development
 
+For development with pkc-js 0.0.194, use Node 22.23.5+ on 22.x or 24.22.3+ on 24.x.
+
 ```bash
 npm install
 npm run typecheck
